@@ -6,8 +6,8 @@ use chrono::{NaiveDate, NaiveDateTime};
 use std::collections::HashMap;
 use v6_core::calendar::prev;
 use v6_core::{
-    Activity, ActivityKind, Calendar, Constraint, ConstraintKind, Project, ReferenceDates, RelType,
-    Relationship, Schedule, Status, Wbs,
+    Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, Project,
+    ReferenceDates, RelType, Relationship, Resource, ResourceKind, Schedule, Status, Wbs,
 };
 use v6_cpm::ScheduleResult;
 
@@ -302,7 +302,105 @@ pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
             });
         }
     }
+    load_resources(x, &mut s, &hpd, default_hpd);
     Ok(s)
+}
+
+fn resource_kind_code(k: ResourceKind) -> &'static str {
+    match k {
+        ResourceKind::Labor => "RT_Labor",
+        ResourceKind::Nonlabor => "RT_Equip",
+        ResourceKind::Material => "RT_Mat",
+    }
+}
+
+fn num_str(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// RSRC, RSRCRATE and TASKRSRC. V6 counts resources in units at work at the
+/// same time, which is P6's quantity per hour (1 = one full-time person).
+fn load_resources(x: &XerFile, s: &mut Schedule, hpd: &HashMap<u64, f64>, default_hpd: f64) {
+    let Some(rt) = x.table("RSRC") else { return };
+    let data_date = s.project.data_date;
+
+    // Latest limit in effect at the data date (else the earliest one).
+    let mut rates: HashMap<u64, Vec<(NaiveDate, f64)>> = HashMap::new();
+    if let Some(rr) = x.table("RSRCRATE") {
+        for r in &rr.rows {
+            let (Some(rid), Some(max)) =
+                (id(rr.get(r, "rsrc_id")), num(rr.get(r, "max_qty_per_hr")))
+            else {
+                continue;
+            };
+            let from = start_date(rr.get(r, "start_date")).unwrap_or(NaiveDate::MIN);
+            rates.entry(rid).or_default().push((from, max));
+        }
+    }
+    let limits: HashMap<u64, f64> = rates
+        .into_iter()
+        .filter_map(|(rid, mut v)| {
+            v.sort_by_key(|e| e.0);
+            let chosen = v.iter().rev().find(|e| e.0 <= data_date).or(v.first())?;
+            Some((rid, chosen.1))
+        })
+        .collect();
+
+    for r in &rt.rows {
+        let Some(rid) = id(rt.get(r, "rsrc_id")) else {
+            continue;
+        };
+        let kind = match rt.get(r, "rsrc_type").unwrap_or("RT_Labor") {
+            "RT_Equip" => ResourceKind::Nonlabor,
+            "RT_Mat" => ResourceKind::Material,
+            _ => ResourceKind::Labor,
+        };
+        let max = limits
+            .get(&rid)
+            .copied()
+            .or_else(|| num(rt.get(r, "max_qty_per_hr")));
+        s.resources.push(Resource {
+            id: rid,
+            code: rt.get(r, "rsrc_short_name").unwrap_or("").into(),
+            name: rt.get(r, "rsrc_name").unwrap_or("").into(),
+            kind,
+            max_units_per_day: max.filter(|&m| m > 0.0),
+        });
+    }
+
+    let Some(tr) = x.table("TASKRSRC") else {
+        return;
+    };
+    let known: std::collections::HashSet<u64> = s.resources.iter().map(|r| r.id).collect();
+    for r in &tr.rows {
+        let (Some(task), Some(rid)) = (id(tr.get(r, "task_id")), id(tr.get(r, "rsrc_id"))) else {
+            continue;
+        };
+        let Some(a) = s.activity(task) else { continue };
+        if !known.contains(&rid) {
+            continue;
+        }
+        let units = num(tr.get(r, "remain_qty_per_hr"))
+            .filter(|&u| u > 0.0)
+            .or_else(|| num(tr.get(r, "target_qty_per_hr")))
+            .filter(|&u| u > 0.0)
+            .or_else(|| {
+                // Fall back to total quantity spread over the duration.
+                let h = a
+                    .calendar
+                    .and_then(|c| hpd.get(&c).copied())
+                    .unwrap_or(default_hpd);
+                let qty = num(tr.get(r, "target_qty"))?;
+                (a.duration_days > 0).then(|| qty / (a.duration_days as f64 * h))
+            })
+            .unwrap_or(0.0);
+        s.assignments.push(Assignment {
+            activity: task,
+            resource: rid,
+            units_per_day: units,
+        });
+    }
 }
 
 fn fmt_start(d: NaiveDate) -> String {
@@ -559,9 +657,71 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
         ]);
     }
 
+    // Resources: units are "how many at once" (P6's quantity per hour).
+    let mut rsrc = Table::new(
+        "RSRC",
+        &["rsrc_id", "rsrc_short_name", "rsrc_name", "rsrc_type"],
+    );
+    let mut rate = Table::new(
+        "RSRCRATE",
+        &["rsrc_rate_id", "rsrc_id", "max_qty_per_hr", "start_date"],
+    );
+    for (i, r) in s.resources.iter().enumerate() {
+        rsrc.rows.push(vec![
+            r.id.to_string(),
+            r.code.clone(),
+            r.name.clone(),
+            resource_kind_code(r.kind).into(),
+        ]);
+        if let Some(m) = r.max_units_per_day {
+            rate.rows.push(vec![
+                (i + 1).to_string(),
+                r.id.to_string(),
+                num_str(m),
+                fmt_start(s.project.data_date),
+            ]);
+        }
+    }
+    let mut trsrc = Table::new(
+        "TASKRSRC",
+        &[
+            "taskrsrc_id",
+            "task_id",
+            "proj_id",
+            "rsrc_id",
+            "target_qty_per_hr",
+            "remain_qty_per_hr",
+            "target_qty",
+            "remain_qty",
+        ],
+    );
+    for (i, asg) in s.assignments.iter().enumerate() {
+        let Some(a) = s.activity(asg.activity) else {
+            continue;
+        };
+        let hpd = s.calendar_for(a).hours_per_day;
+        let rem = if a.status == Status::InProgress {
+            a.remaining_days
+        } else if a.status == Status::Completed {
+            0
+        } else {
+            a.duration_days
+        };
+        trsrc.rows.push(vec![
+            (i + 1).to_string(),
+            asg.activity.to_string(),
+            s.project.id.to_string(),
+            asg.resource.to_string(),
+            num_str(asg.units_per_day),
+            num_str(asg.units_per_day),
+            num_str(asg.units_per_day * hpd * a.duration_days as f64),
+            num_str(asg.units_per_day * hpd * rem as f64),
+        ]);
+    }
+
     let mut x = XerFile {
         header,
-        tables: vec![cal, proj, wbs, task, pred],
+        tables: vec![cal, proj, wbs, rsrc, rate, task, pred, trsrc],
         encoding: Encoding::Utf8,
         crlf: true,
     };

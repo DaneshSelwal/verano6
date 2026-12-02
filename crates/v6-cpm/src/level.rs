@@ -1,0 +1,388 @@
+//! Resource usage and resource leveling.
+//!
+//! Leveling uses the standard serial schedule-generation scheme. Activities
+//! are placed one at a time in priority order (late start, then total float,
+//! then early start, then ID), each only after all of its predecessors. An
+//! activity starts at the earliest working day that its logic allows *and*
+//! where every levelled resource it uses stays within its daily limit for
+//! the whole duration. Started work and mandatory-constrained activities are
+//! never moved; they just use up capacity.
+//!
+//! After leveling, late dates and float come from logic only (resource limits
+//! are not part of the backward pass).
+
+use crate::{CpmError, Priority, ScheduleResult, run, schedule};
+use chrono::NaiveDate;
+use std::collections::{BTreeMap, HashMap};
+use v6_core::calendar::next;
+use v6_core::{Activity, ActivityId, Calendar, ConstraintKind, ResourceId, Schedule, Status};
+
+/// Units used per resource per day.
+pub type Usage = HashMap<ResourceId, BTreeMap<NaiveDate, f64>>;
+
+const EPS: f64 = 1e-9;
+/// Give up searching for a slot after this many days and report the activity.
+const MAX_SHIFT_DAYS: usize = 3650;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LevelOptions {
+    /// Only delay activities within their total float; anything that would
+    /// need more is left in place (and stays over-allocated).
+    pub within_float: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overload {
+    pub resource: ResourceId,
+    pub date: NaiveDate,
+    pub demand: f64,
+    pub limit: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LevelReport {
+    /// Activities moved later, with the delay in working days.
+    pub delayed: Vec<(ActivityId, i64)>,
+    /// Activities that could not be fitted within the limits.
+    pub unresolved: Vec<ActivityId>,
+    pub finish_before: Option<NaiveDate>,
+    pub finish_after: Option<NaiveDate>,
+}
+
+/// The first `dur` working days from `start`.
+fn work_days(cal: &Calendar, start: NaiveDate, dur: i64) -> Vec<NaiveDate> {
+    let mut days = Vec::with_capacity(dur.max(0) as usize);
+    let mut d = start;
+    let mut guard = 0;
+    while (days.len() as i64) < dur && guard < 366 * 50 {
+        if cal.is_work_day(d) {
+            days.push(d);
+        }
+        d = next(d);
+        guard += 1;
+    }
+    days
+}
+
+/// Daily usage of every resource for a calculated schedule.
+pub fn usage(s: &Schedule, r: &ScheduleResult) -> Usage {
+    let mut out: Usage = HashMap::new();
+    for asg in &s.assignments {
+        let (Some(a), Some(res)) = (s.activity(asg.activity), r.activities.get(&asg.activity))
+        else {
+            continue;
+        };
+        if a.kind.is_milestone() || asg.units_per_day <= 0.0 {
+            continue;
+        }
+        let cal = s.calendar_for(a);
+        let mut d = res.early_start;
+        while d < res.early_finish {
+            if cal.is_work_day(d) {
+                *out.entry(asg.resource).or_default().entry(d).or_default() += asg.units_per_day;
+            }
+            d = next(d);
+        }
+    }
+    out
+}
+
+/// Days on which a levelled resource is used beyond its limit.
+pub fn overloads(s: &Schedule, usage: &Usage) -> Vec<Overload> {
+    let mut out = Vec::new();
+    for res in s.resources.iter().filter(|r| r.is_levelled()) {
+        let limit = res.max_units_per_day.unwrap_or(f64::INFINITY);
+        for (&date, &demand) in usage.get(&res.id).into_iter().flatten() {
+            if demand > limit + EPS {
+                out.push(Overload {
+                    resource: res.id,
+                    date,
+                    demand,
+                    limit,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|o| (o.date, o.resource));
+    out
+}
+
+/// Schedule `s` with resource leveling.
+pub fn level(s: &Schedule, opts: LevelOptions) -> Result<(ScheduleResult, LevelReport), CpmError> {
+    let base = schedule(s)?;
+
+    let priority: HashMap<ActivityId, Priority> = s
+        .activities
+        .iter()
+        .filter_map(|a| {
+            let r = base.activities.get(&a.id)?;
+            Some((
+                a.id,
+                (
+                    r.late_start,
+                    r.total_float.unwrap_or(i64::MIN),
+                    r.early_start,
+                    a.code.clone(),
+                ),
+            ))
+        })
+        .collect();
+
+    // Demand per activity index on levelled resources: (resource, units/day, limit).
+    let index: HashMap<ActivityId, usize> = s
+        .activities
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id, i))
+        .collect();
+    let mut demand: HashMap<usize, Vec<(ResourceId, f64, f64)>> = HashMap::new();
+    for asg in s.assignments.iter().filter(|a| a.units_per_day > 0.0) {
+        let (Some(&i), Some(res)) = (index.get(&asg.activity), s.resource(asg.resource)) else {
+            continue;
+        };
+        if let (true, Some(limit)) = (res.is_levelled(), res.max_units_per_day) {
+            demand
+                .entry(i)
+                .or_default()
+                .push((res.id, asg.units_per_day, limit));
+        }
+    }
+
+    let mut used: Usage = HashMap::new();
+    let mut unresolved = Vec::new();
+    let leveled = {
+        let mut place =
+            |i: usize, a: &Activity, cal: &Calendar, start: NaiveDate, dur: i64| -> NaiveDate {
+                let Some(dem) = demand.get(&i) else {
+                    return start;
+                };
+                if dur <= 0 || a.kind.is_milestone() {
+                    return start;
+                }
+                let fits = |used: &Usage, t: NaiveDate| {
+                    work_days(cal, t, dur).iter().all(|d| {
+                        dem.iter().all(|&(r, u, lim)| {
+                            used.get(&r).and_then(|m| m.get(d)).copied().unwrap_or(0.0) + u
+                                <= lim + EPS
+                        })
+                    })
+                };
+                let fixed = a.status != Status::NotStarted
+                    || a.constraints.iter().any(|c| {
+                        matches!(
+                            c.kind,
+                            ConstraintKind::MandatoryStart | ConstraintKind::MandatoryFinish
+                        )
+                    });
+                let impossible = dem.iter().any(|&(_, u, lim)| u > lim + EPS);
+
+                let mut t = start;
+                if fixed || impossible {
+                    if !fits(&used, t) {
+                        unresolved.push(a.id);
+                    }
+                } else {
+                    let latest = if opts.within_float {
+                        base.activities.get(&a.id).map(|r| r.late_start)
+                    } else {
+                        None
+                    };
+                    let mut tries = 0;
+                    while !fits(&used, t) {
+                        t = cal.snap_start(next(t));
+                        tries += 1;
+                        if tries > MAX_SHIFT_DAYS || latest.is_some_and(|l| t > l) {
+                            t = start;
+                            unresolved.push(a.id);
+                            break;
+                        }
+                    }
+                }
+                for d in work_days(cal, t, dur) {
+                    for &(r, u, _) in dem {
+                        *used.entry(r).or_default().entry(d).or_default() += u;
+                    }
+                }
+                t
+            };
+        run(s, Some(&priority), &mut place)?
+    };
+
+    let mut delayed = Vec::new();
+    for a in s
+        .activities
+        .iter()
+        .filter(|a| a.status == Status::NotStarted)
+    {
+        let (Some(b), Some(l)) = (base.activities.get(&a.id), leveled.activities.get(&a.id)) else {
+            continue;
+        };
+        if l.early_start > b.early_start {
+            delayed.push((
+                a.id,
+                s.calendar_for(a)
+                    .work_days_between(b.early_start, l.early_start),
+            ));
+        }
+    }
+    unresolved.sort_unstable();
+    unresolved.dedup();
+    let report = LevelReport {
+        delayed,
+        unresolved,
+        finish_before: Some(base.project_finish_date),
+        finish_after: Some(leveled.project_finish_date),
+    };
+    Ok((leveled, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use v6_core::{Activity, Assignment, Project, RelType, Relationship, Resource, ResourceKind};
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn base(max: Option<f64>, kind: ResourceKind) -> Schedule {
+        let mut s = Schedule::new(Project {
+            id: 1,
+            code: "T".into(),
+            name: "T".into(),
+            data_date: d("2026-01-05"),
+            default_calendar: None,
+        });
+        s.resources.push(Resource {
+            id: 7,
+            code: "CRW".into(),
+            name: "Crew".into(),
+            kind,
+            max_units_per_day: max,
+        });
+        s
+    }
+
+    fn assign(s: &mut Schedule, act: u64, units: f64) {
+        s.assignments.push(Assignment {
+            activity: act,
+            resource: 7,
+            units_per_day: units,
+        });
+    }
+
+    #[test]
+    fn usage_counts_working_days() {
+        let mut s = base(Some(4.0), ResourceKind::Labor);
+        s.activities.push(Activity::new(1, "A", "A", 3));
+        assign(&mut s, 1, 2.0);
+        let r = schedule(&s).unwrap();
+        let u = usage(&s, &r);
+        assert_eq!(u[&7].len(), 3);
+        assert!(u[&7].values().all(|&v| v == 2.0));
+    }
+
+    #[test]
+    fn parallel_overload_is_serialised() {
+        let mut s = base(Some(4.0), ResourceKind::Labor);
+        s.activities
+            .extend([Activity::new(1, "A", "A", 5), Activity::new(2, "B", "B", 5)]);
+        assign(&mut s, 1, 3.0);
+        assign(&mut s, 2, 3.0);
+        let r = schedule(&s).unwrap();
+        assert_eq!(overloads(&s, &usage(&s, &r)).len(), 5);
+
+        let (l, rep) = level(&s, LevelOptions::default()).unwrap();
+        assert_eq!(l.activities[&1].start, d("2026-01-05"));
+        assert_eq!(l.activities[&2].start, d("2026-01-12"));
+        assert_eq!(rep.delayed, vec![(2, 5)]);
+        assert!(rep.unresolved.is_empty());
+        assert!(overloads(&s, &usage(&s, &l)).is_empty());
+        assert_eq!(rep.finish_after, Some(d("2026-01-16")));
+    }
+
+    #[test]
+    fn critical_work_goes_first_and_successors_follow() {
+        let mut s = base(Some(3.0), ResourceKind::Labor);
+        // B has float, A is critical: B waits for A, and C (after B) moves too.
+        s.activities.extend([
+            Activity::new(1, "A", "Critical", 6),
+            Activity::new(2, "B", "Floaty", 2),
+            Activity::new(3, "C", "After B", 1),
+        ]);
+        s.relationships.push(Relationship {
+            predecessor: 2,
+            successor: 3,
+            kind: RelType::FinishToStart,
+            lag_days: 0,
+        });
+        assign(&mut s, 1, 2.0);
+        assign(&mut s, 2, 2.0);
+        let (l, _) = level(&s, LevelOptions::default()).unwrap();
+        assert_eq!(l.activities[&1].start, d("2026-01-05"));
+        assert_eq!(l.activities[&2].start, d("2026-01-13"));
+        assert_eq!(l.activities[&3].start, d("2026-01-15"));
+    }
+
+    #[test]
+    fn within_float_leaves_unfixable_overload() {
+        let mut s = base(Some(3.0), ResourceKind::Labor);
+        s.activities.extend([
+            Activity::new(1, "A", "Long", 10),
+            Activity::new(2, "B", "Short", 3),
+        ]);
+        assign(&mut s, 1, 2.0);
+        assign(&mut s, 2, 2.0);
+        // B has 7 days float but would need 10 days of delay.
+        let (l, rep) = level(&s, LevelOptions { within_float: true }).unwrap();
+        assert_eq!(l.activities[&2].start, d("2026-01-05"));
+        assert_eq!(rep.unresolved, vec![2]);
+        // Without the limit B is pushed past A.
+        let (l, rep) = level(&s, LevelOptions::default()).unwrap();
+        assert_eq!(l.activities[&2].start, d("2026-01-19"));
+        assert!(rep.unresolved.is_empty());
+    }
+
+    #[test]
+    fn materials_and_unlimited_resources_are_not_levelled() {
+        for (max, kind) in [
+            (Some(1.0), ResourceKind::Material),
+            (None, ResourceKind::Labor),
+        ] {
+            let mut s = base(max, kind);
+            s.activities
+                .extend([Activity::new(1, "A", "A", 2), Activity::new(2, "B", "B", 2)]);
+            assign(&mut s, 1, 5.0);
+            assign(&mut s, 2, 5.0);
+            let (l, rep) = level(&s, LevelOptions::default()).unwrap();
+            assert_eq!(l.activities[&2].start, d("2026-01-05"));
+            assert!(rep.delayed.is_empty());
+        }
+    }
+
+    #[test]
+    fn started_work_keeps_its_place_and_uses_capacity() {
+        let mut s = base(Some(2.0), ResourceKind::Labor);
+        let mut a = Activity::new(1, "A", "Underway", 5);
+        a.status = Status::InProgress;
+        a.actual_start = Some(d("2025-12-29"));
+        a.remaining_days = 3;
+        s.activities.extend([a, Activity::new(2, "B", "New", 2)]);
+        assign(&mut s, 1, 2.0);
+        assign(&mut s, 2, 1.0);
+        let (l, rep) = level(&s, LevelOptions::default()).unwrap();
+        assert_eq!(l.activities[&1].finish, d("2026-01-07"));
+        assert_eq!(l.activities[&2].start, d("2026-01-08"));
+        assert_eq!(rep.delayed, vec![(2, 3)]);
+    }
+
+    #[test]
+    fn requirement_above_limit_is_reported_not_looped() {
+        let mut s = base(Some(2.0), ResourceKind::Labor);
+        s.activities.push(Activity::new(1, "A", "Too big", 2));
+        assign(&mut s, 1, 5.0);
+        let (l, rep) = level(&s, LevelOptions::default()).unwrap();
+        assert_eq!(l.activities[&1].start, d("2026-01-05"));
+        assert_eq!(rep.unresolved, vec![1]);
+    }
+}

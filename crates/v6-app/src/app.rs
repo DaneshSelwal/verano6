@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use v6_core::{ActivityId, Status, WbsId};
+use v6_core::{ActivityId, ResourceId, Status, WbsId};
+use v6_cpm::level::LevelOptions;
 use v6_cpm::{CpmError, Warning};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -26,6 +27,16 @@ pub struct V6App {
     screenshot: Option<PathBuf>,
     frames: u32,
     shot_done: Arc<AtomicBool>,
+    bottom: BottomTab,
+    selected_resource: Option<ResourceId>,
+    level_within_float: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BottomTab {
+    Hidden,
+    Details,
+    Resources,
 }
 
 /// Command-line launch options.
@@ -35,6 +46,8 @@ pub struct Launch {
     pub demo: bool,
     pub select: Option<String>,
     pub screenshot: Option<PathBuf>,
+    pub level: bool,
+    pub resources: bool,
 }
 
 impl V6App {
@@ -51,6 +64,9 @@ impl V6App {
             screenshot: launch.screenshot,
             frames: 0,
             shot_done: Arc::new(AtomicBool::new(false)),
+            bottom: BottomTab::Hidden,
+            selected_resource: None,
+            level_within_float: false,
         };
         if let Some(p) = launch.open {
             app.open_path(&p);
@@ -58,13 +74,31 @@ impl V6App {
             app.open_sample();
         }
         if let (Some(code), Some(doc)) = (launch.select, &app.doc) {
-            app.selected = doc.schedule.activities.iter().find(|a| a.code == code).map(|a| a.id);
+            app.selected = doc
+                .schedule
+                .activities
+                .iter()
+                .find(|a| a.code == code)
+                .map(|a| a.id);
+        }
+        if launch.level {
+            app.level(true);
+        }
+        if launch.resources {
+            app.bottom = BottomTab::Resources;
+            app.selected_resource = Some(105).filter(|id| {
+                app.doc
+                    .as_ref()
+                    .is_some_and(|d| d.schedule.resource(*id).is_some())
+            });
         }
         app
     }
 
     fn screenshot_step(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.screenshot.clone() else { return };
+        let Some(path) = self.screenshot.clone() else {
+            return;
+        };
         self.frames += 1;
         if self.shot_done.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -73,13 +107,15 @@ impl V6App {
         if self.frames == 6 {
             let done = self.shot_done.clone();
             let ctx2 = ctx.clone();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                if let Err(e) = save_png(&path, &img) {
-                    eprintln!("screenshot failed: {e}");
-                }
-                done.store(true, Ordering::SeqCst);
-                ctx2.request_repaint();
-            })));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |img| {
+                    if let Err(e) = save_png(&path, &img) {
+                        eprintln!("screenshot failed: {e}");
+                    }
+                    done.store(true, Ordering::SeqCst);
+                    ctx2.request_repaint();
+                }),
+            ));
         }
         ctx.request_repaint();
     }
@@ -182,6 +218,43 @@ impl V6App {
         }
     }
 
+    fn level(&mut self, on: bool) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        doc.leveling = on.then_some(LevelOptions {
+            within_float: self.level_within_float,
+        });
+        doc.recalc(&self.collapsed);
+        let msg = match (&doc.result, &doc.level_report) {
+            (Err(e), _) => format!("Cannot schedule: {e}."),
+            (Ok(_), Some(rep)) => {
+                let f = |d: Option<chrono::NaiveDate>| {
+                    d.map(|d| d.format("%d-%b-%Y").to_string())
+                        .unwrap_or_default()
+                };
+                let mut m = format!("Levelled: {} activities delayed.", rep.delayed.len());
+                if rep.finish_after != rep.finish_before {
+                    m += &format!(
+                        " Finish moved {} → {}.",
+                        f(rep.finish_before),
+                        f(rep.finish_after)
+                    );
+                }
+                if !rep.unresolved.is_empty() {
+                    m += &format!(" {} could not be resolved.", rep.unresolved.len());
+                }
+                m
+            }
+            (Ok(r), None) => format!(
+                "Leveling cleared. Project finish {}.",
+                r.project_finish_date.format("%d-%b-%Y")
+            ),
+        };
+        self.info(msg);
+        if on {
+            self.bottom = BottomTab::Resources;
+        }
+    }
+
     fn menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
@@ -245,6 +318,30 @@ impl V6App {
                 {
                     ui.close();
                     self.show_checks = true;
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(has, egui::Button::new("Level resources"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.level(true);
+                }
+                let levelled = self.doc.as_ref().is_some_and(|d| d.leveling.is_some());
+                if ui
+                    .add_enabled(levelled, egui::Button::new("Remove leveling"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.level(false);
+                }
+                ui.checkbox(&mut self.level_within_float, "Level within float only");
+                if ui
+                    .add_enabled(has, egui::Button::new("Resource usage"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.bottom = BottomTab::Resources;
                 }
             });
             ui.menu_button("View", |ui| {
@@ -323,6 +420,28 @@ impl V6App {
                 self.show_checks = true;
             }
             ui.separator();
+            let has = self.doc.is_some();
+            let levelled = self.doc.as_ref().is_some_and(|d| d.leveling.is_some());
+            let level_btn = egui::Button::selectable(levelled, "▤ Level resources");
+            if ui
+                .add_enabled(has, level_btn)
+                .on_hover_text("Delay activities so no resource goes over its limit")
+                .clicked()
+            {
+                self.level(!levelled);
+            }
+            let res_open = self.bottom == BottomTab::Resources;
+            if ui
+                .add_enabled(has, egui::Button::selectable(res_open, "Resource usage"))
+                .clicked()
+            {
+                self.bottom = if res_open {
+                    BottomTab::Hidden
+                } else {
+                    BottomTab::Resources
+                };
+            }
+            ui.separator();
             if ui
                 .button("Zoom −")
                 .on_hover_text("Zoom out (Ctrl + scroll)")
@@ -386,6 +505,22 @@ impl V6App {
                 Err(e) => {
                     ui.separator();
                     ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                }
+            }
+            if doc.leveling.is_some() {
+                ui.separator();
+                ui.label(RichText::new("Levelled").strong());
+            }
+            if !doc.schedule.resources.is_empty() {
+                ui.separator();
+                let days: HashSet<_> = doc.overloads.iter().map(|o| (o.resource, o.date)).collect();
+                if days.is_empty() {
+                    ui.label("No resource overloads");
+                } else {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("{} resource-days over limit", days.len()),
+                    );
                 }
             }
             if doc.comparison.has_reference() {
@@ -461,6 +596,30 @@ impl V6App {
                                             egui::DragValue::new(&mut a.remaining_days)
                                                 .range(0..=100_000)
                                                 .suffix(" d"),
+                                        )
+                                        .changed();
+                                    ui.end_row();
+                                }
+                                for asg in doc
+                                    .schedule
+                                    .assignments
+                                    .iter_mut()
+                                    .filter(|x| x.activity == sel)
+                                {
+                                    let name = doc
+                                        .schedule
+                                        .resources
+                                        .iter()
+                                        .find(|r| r.id == asg.resource)
+                                        .map(|r| format!("{} {}", r.code, r.name))
+                                        .unwrap_or_else(|| asg.resource.to_string());
+                                    ui.label(name);
+                                    changed |= ui
+                                        .add(
+                                            egui::DragValue::new(&mut asg.units_per_day)
+                                                .range(0.0..=10_000.0)
+                                                .speed(0.1)
+                                                .suffix(" /day"),
                                         )
                                         .changed();
                                     ui.end_row();
@@ -772,11 +931,57 @@ impl eframe::App for V6App {
             ui.add_space(2.0);
         });
         egui::Panel::bottom("v6_status").show(ui, |ui| self.status_bar(ui));
-        if self.doc.is_some() && self.selected.is_some() {
+        if self.bottom == BottomTab::Hidden && self.selected.is_some() {
+            self.bottom = BottomTab::Details;
+        }
+        if self.doc.is_some() && self.bottom != BottomTab::Hidden {
             egui::Panel::bottom("v6_details")
                 .resizable(true)
-                .default_size(210.0)
-                .show(ui, |ui| self.details(ui));
+                .default_size(230.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut self.bottom,
+                            BottomTab::Details,
+                            "Activity details",
+                        );
+                        ui.selectable_value(
+                            &mut self.bottom,
+                            BottomTab::Resources,
+                            "Resource usage",
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("Hide")
+                                .on_hover_text("Hide panel")
+                                .clicked()
+                            {
+                                self.bottom = BottomTab::Hidden;
+                                self.selected = None;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    match self.bottom {
+                        BottomTab::Details if self.selected.is_some() => self.details(ui),
+                        BottomTab::Details => {
+                            ui.label(
+                                RichText::new("Select an activity to see its details.").weak(),
+                            );
+                        }
+                        BottomTab::Resources => {
+                            if let Some(doc) = &self.doc {
+                                gantt::resource_panel(
+                                    ui,
+                                    doc,
+                                    &mut self.view,
+                                    &mut self.selected_resource,
+                                );
+                            }
+                        }
+                        BottomTab::Hidden => {}
+                    }
+                });
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(doc) = &self.doc else {
@@ -816,7 +1021,11 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), Box<dyn std::erro
     let mut enc = png::Encoder::new(file, w as u32, h as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    let data: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let data: Vec<u8> = img
+        .pixels()
+        .iter()
+        .flat_map(|c| c.to_srgba_unmultiplied())
+        .collect();
     enc.write_header()?.write_image_data(&data)?;
     Ok(())
 }

@@ -2,8 +2,8 @@
 
 use chrono::NaiveDate;
 use v6_core::{
-    Activity, ActivityKind, Calendar, Constraint, ConstraintKind, Project, RelType, Relationship,
-    Schedule, Status, Wbs,
+    Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, Project, RelType,
+    Relationship, Resource, ResourceKind, Schedule, Status, Wbs,
 };
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -156,5 +156,56 @@ pub fn sample_schedule() -> Schedule {
         kind: FinishToStart,
         lag_days: 0,
     });
+
+    // Crew and plant. MEP fitters and the scissor lifts are deliberately
+    // tight so that leveling has something to resolve.
+    use ResourceKind::*;
+    let resources = [
+        (101, "CARP", "Carpenters", Labor, Some(6.0)),
+        (102, "ELEC", "Electricians", Labor, Some(4.0)),
+        (103, "MEP", "MEP fitters", Labor, Some(4.0)),
+        (104, "PNT", "Painters", Labor, Some(4.0)),
+        (105, "SCIS", "Scissor lifts", Nonlabor, Some(2.0)),
+        (106, "PLB", "Plasterboard (sheets)", Material, None),
+    ];
+    for (id, code, name, kind, max) in resources {
+        s.resources.push(Resource {
+            id,
+            code: code.into(),
+            name: name.into(),
+            kind,
+            max_units_per_day: max,
+        });
+    }
+    let assignments: [(u64, u64, f64); 21] = [
+        (8, 101, 3.0),
+        (9, 101, 4.0),
+        (9, 105, 1.0),
+        (10, 103, 3.0),
+        (10, 105, 1.0),
+        (11, 102, 3.0),
+        (11, 105, 1.0),
+        (12, 103, 2.0),
+        (13, 101, 4.0),
+        (13, 106, 20.0),
+        (14, 101, 3.0),
+        (14, 105, 2.0),
+        (15, 104, 4.0),
+        (16, 101, 2.0),
+        (17, 103, 2.0),
+        (18, 102, 2.0),
+        (19, 101, 3.0),
+        (20, 101, 2.0),
+        (20, 102, 1.0),
+        (20, 104, 1.0),
+        (7, 101, 2.0),
+    ];
+    for (activity, resource, units_per_day) in assignments {
+        s.assignments.push(Assignment {
+            activity,
+            resource,
+            units_per_day,
+        });
+    }
     s
 }

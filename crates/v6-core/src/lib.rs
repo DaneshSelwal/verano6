@@ -200,6 +200,50 @@ pub struct Project {
     pub default_calendar: Option<CalendarId>,
 }
 
+pub type ResourceId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    Labor,
+    Nonlabor,
+    /// Materials are tracked but never levelled.
+    Material,
+}
+
+impl ResourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Labor => "Labour",
+            Self::Nonlabor => "Equipment",
+            Self::Material => "Material",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resource {
+    pub id: ResourceId,
+    pub code: String,
+    pub name: String,
+    pub kind: ResourceKind,
+    /// Most units available per working day. `None` = unlimited.
+    pub max_units_per_day: Option<f64>,
+}
+
+impl Resource {
+    pub fn is_levelled(&self) -> bool {
+        self.kind != ResourceKind::Material && self.max_units_per_day.is_some()
+    }
+}
+
+/// A resource working on an activity at a steady rate for its whole duration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    pub activity: ActivityId,
+    pub resource: ResourceId,
+    pub units_per_day: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub project: Project,
@@ -207,6 +251,8 @@ pub struct Schedule {
     pub wbs: Vec<Wbs>,
     pub activities: Vec<Activity>,
     pub relationships: Vec<Relationship>,
+    pub resources: Vec<Resource>,
+    pub assignments: Vec<Assignment>,
 }
 
 impl Schedule {
@@ -217,7 +263,13 @@ impl Schedule {
             wbs: Vec::new(),
             activities: Vec::new(),
             relationships: Vec::new(),
+            resources: Vec::new(),
+            assignments: Vec::new(),
         }
+    }
+
+    pub fn resource(&self, id: ResourceId) -> Option<&Resource> {
+        self.resources.iter().find(|r| r.id == id)
     }
 
     /// The calendar an activity is scheduled on, falling back to the project

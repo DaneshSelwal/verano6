@@ -9,11 +9,15 @@
 //! exclusive finishes.
 
 pub mod compare;
+pub mod level;
 
 use chrono::NaiveDate;
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use v6_core::calendar::{next, prev};
-use v6_core::{ActivityId, ActivityKind, Calendar, ConstraintKind, RelType, Schedule, Status};
+use v6_core::{
+    Activity, ActivityId, ActivityKind, Calendar, ConstraintKind, RelType, Schedule, Status,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActivityResult {
@@ -106,6 +110,26 @@ fn snap_finish_forward(cal: &Calendar, t: NaiveDate) -> NaiveDate {
 }
 
 pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
+    run(s, None, &mut |_, _, _, start, _| start)
+}
+
+/// Ordering key for the forward pass: (late start, total float, early start, code).
+pub(crate) type Priority = (NaiveDate, i64, NaiveDate, String);
+
+/// Decides where a remaining activity starts, given the earliest start its
+/// logic and constraints allow (a working day) and its remaining duration in
+/// working days. Plain CPM returns the start unchanged; resource leveling
+/// may push it later.
+pub(crate) type Placer<'a> =
+    dyn FnMut(usize, &Activity, &Calendar, NaiveDate, i64) -> NaiveDate + 'a;
+
+/// The CPM passes. With `priority`, the forward pass visits ready activities
+/// in priority order (a serial schedule-generation scheme for leveling).
+pub(crate) fn run(
+    s: &Schedule,
+    priority: Option<&HashMap<ActivityId, Priority>>,
+    place: &mut Placer<'_>,
+) -> Result<ScheduleResult, CpmError> {
     let n = s.activities.len();
     let index: HashMap<ActivityId, usize> = s
         .activities
@@ -132,15 +156,43 @@ pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
     }
 
     // Topological order (Kahn). Anything left over sits on a loop.
+    // With a priority, ready activities are taken best-first.
     let mut indeg: Vec<usize> = preds.iter().map(Vec::len).collect();
-    let mut queue: VecDeque<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let key = |i: usize| {
+        priority
+            .and_then(|p| p.get(&s.activities[i].id).cloned())
+            .map(|k| (k, i))
+    };
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut heap = BinaryHeap::new();
+    let push = |i: usize, queue: &mut VecDeque<usize>, heap: &mut BinaryHeap<_>| match key(i) {
+        Some(k) if priority.is_some() => heap.push(Reverse(k)),
+        _ if priority.is_some() => {
+            // Not prioritised: goes after all prioritised work at its turn.
+            heap.push(Reverse((
+                (NaiveDate::MAX, i64::MAX, NaiveDate::MAX, String::new()),
+                i,
+            )))
+        }
+        _ => queue.push_back(i),
+    };
+    for i in (0..n).filter(|&i| indeg[i] == 0) {
+        push(i, &mut queue, &mut heap);
+    }
     let mut order = Vec::with_capacity(n);
-    while let Some(i) = queue.pop_front() {
+    loop {
+        let i = match heap.pop() {
+            Some(Reverse((_, i))) => i,
+            None => match queue.pop_front() {
+                Some(i) => i,
+                None => break,
+            },
+        };
         order.push(i);
         for &(_, q) in &succs[i] {
             indeg[q] -= 1;
             if indeg[q] == 0 {
-                queue.push_back(q);
+                push(q, &mut queue, &mut heap);
             }
         }
     }
@@ -227,7 +279,7 @@ pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
 
         if a.status == Status::InProgress {
             es[i] = a.actual_start.unwrap_or(data_date);
-            let resume = cal.snap_start(start.max(data_date));
+            let resume = place(i, a, cal, cal.snap_start(start.max(data_date)), dur);
             ef[i] = cal.add_work_days(resume, dur);
             if dur == 0 {
                 ef[i] = snap_finish_forward(cal, resume);
@@ -239,7 +291,7 @@ pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
                     ef[i] = es[i];
                 }
                 _ => {
-                    es[i] = cal.snap_start(start);
+                    es[i] = place(i, a, cal, cal.snap_start(start), dur);
                     ef[i] = if dur == 0 {
                         es[i]
                     } else {

@@ -4,8 +4,8 @@
 use crate::doc::{Doc, Row};
 use chrono::{Datelike, Days, NaiveDate};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-    pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Shape, Stroke, StrokeKind,
+    Ui, Vec2, pos2, vec2,
 };
 use std::collections::HashSet;
 use v6_core::{ActivityId, ActivityKind, Status, WbsId};
@@ -689,4 +689,169 @@ pub fn show(
             );
         });
     actions
+}
+
+/// Resource usage panel: a resource list on the left (same width as the
+/// activity table) and a daily histogram aligned with the Gantt timeline.
+pub fn resource_panel(
+    ui: &mut Ui,
+    doc: &Doc,
+    view: &mut GanttView,
+    selected: &mut Option<v6_core::ResourceId>,
+) {
+    let pal = Palette::new(ui.visuals().dark_mode);
+    let small = FontId::proportional(11.0);
+    let full = ui.available_rect_before_wrap();
+    let tw = table_width();
+    let gantt_x0 = full.left() + tw + 1.0;
+    let origin = timeline_origin(doc);
+    let ppd = view.px_per_day;
+    let scroll_days = view.scroll_days;
+    let x_of = |d: NaiveDate| gantt_x0 + ((d - origin).num_days() as f32 - scroll_days) * ppd;
+
+    if doc.schedule.resources.is_empty() {
+        ui.label(RichText::new("This schedule has no resources.").weak());
+        return;
+    }
+    if selected.is_none_or(|id| doc.schedule.resource(id).is_none()) {
+        *selected = doc.schedule.resources.first().map(|r| r.id);
+    }
+
+    // Left: resource list.
+    let list_rect = Rect::from_min_max(full.min, pos2(full.left() + tw - 8.0, full.bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("rsrc_list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("rsrc_grid")
+                    .num_columns(4)
+                    .spacing([10.0, 2.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("Resource");
+                        ui.strong("Type");
+                        ui.strong("Limit");
+                        ui.strong("Peak");
+                        ui.end_row();
+                        for r in &doc.schedule.resources {
+                            let peak = doc
+                                .usage
+                                .get(&r.id)
+                                .and_then(|m| m.values().copied().reduce(f64::max))
+                                .unwrap_or(0.0);
+                            let over = doc.overloads.iter().any(|o| o.resource == r.id);
+                            let label = format!("{}  {}", r.code, r.name);
+                            let text = if over {
+                                RichText::new(label).color(pal.critical)
+                            } else {
+                                RichText::new(label)
+                            };
+                            if ui.selectable_label(*selected == Some(r.id), text).clicked() {
+                                *selected = Some(r.id);
+                            }
+                            ui.label(r.kind.label());
+                            ui.label(
+                                r.max_units_per_day
+                                    .map(fmt_units)
+                                    .unwrap_or_else(|| "—".into()),
+                            );
+                            let peak_txt = RichText::new(fmt_units(peak));
+                            ui.label(if over {
+                                peak_txt.color(pal.critical)
+                            } else {
+                                peak_txt
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
+
+    // Right: histogram for the selected resource.
+    let chart = Rect::from_min_max(pos2(gantt_x0, full.top() + 4.0), full.right_bottom());
+    let resp = ui.interact(chart, ui.scope_id().with("histogram"), Sense::drag());
+    if resp.dragged() {
+        view.scroll_days -= resp.drag_delta().x / ppd;
+    }
+    let p = ui.painter().with_clip_rect(chart);
+    p.line_segment(
+        [
+            pos2(gantt_x0 - 1.0, chart.top()),
+            pos2(gantt_x0 - 1.0, chart.bottom()),
+        ],
+        Stroke::new(1.0, pal.grid),
+    );
+    let Some(res) = selected.and_then(|id| doc.schedule.resource(id)) else {
+        return;
+    };
+    let days = doc.usage.get(&res.id);
+    let peak = days
+        .and_then(|m| m.values().copied().reduce(f64::max))
+        .unwrap_or(0.0);
+    let top = peak.max(res.max_units_per_day.unwrap_or(0.0)).max(1.0) * 1.15;
+    let plot = chart.shrink2(vec2(0.0, 14.0));
+    let y_of = |u: f64| plot.bottom() - (u / top) as f32 * plot.height();
+
+    let first_day = scroll_days.floor() as i64;
+    let visible_days = (chart.width() / ppd).ceil() as i64 + 2;
+    for k in 0..visible_days {
+        let d = add_days(origin, first_day + k);
+        let Some(&u) = days.and_then(|m| m.get(&d)) else {
+            continue;
+        };
+        let x = x_of(d);
+        let over = res.is_levelled() && res.max_units_per_day.is_some_and(|m| u > m + 1e-9);
+        let color = if over { pal.critical } else { pal.actual };
+        let bar = Rect::from_min_max(
+            pos2(x + 0.5, y_of(u)),
+            pos2(x + (ppd - 1.0).max(1.0), plot.bottom()),
+        );
+        p.rect_filled(bar, 0.0, color);
+    }
+    p.line_segment(
+        [
+            pos2(chart.left(), plot.bottom()),
+            pos2(chart.right(), plot.bottom()),
+        ],
+        Stroke::new(1.0, pal.grid),
+    );
+    if let Some(m) = res.max_units_per_day {
+        let y = y_of(m);
+        let mut x = chart.left();
+        while x < chart.right() {
+            p.line_segment(
+                [pos2(x, y), pos2((x + 6.0).min(chart.right()), y)],
+                Stroke::new(1.5, pal.text),
+            );
+            x += 10.0;
+        }
+        p.text(
+            pos2(chart.left() + 6.0, y - 2.0),
+            Align2::LEFT_BOTTOM,
+            format!("Limit {}", fmt_units(m)),
+            small.clone(),
+            pal.text,
+        );
+    }
+    p.text(
+        pos2(chart.left() + 6.0, chart.top() + 2.0),
+        Align2::LEFT_TOP,
+        format!("{} — {} — units per day", res.code, res.name),
+        small,
+        pal.weak,
+    );
+    let xd = x_of(doc.schedule.project.data_date);
+    p.line_segment(
+        [pos2(xd, chart.top()), pos2(xd, chart.bottom())],
+        Stroke::new(1.0, pal.data_date),
+    );
+}
+
+pub fn fmt_units(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.2}")
+    }
 }

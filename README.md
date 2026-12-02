@@ -10,10 +10,18 @@ V6 is built clean-room, from publicly documented methods and formats only: CPM s
 
 | Crate | What it does |
 |---|---|
-| `crates/v6-core` | Data model (project, WBS, activities, relationships, constraints) and working-day calendars |
-| `crates/v6-cpm` | Scheduling engine: forward/backward pass, FS/SS/FF/SF with lags, constraints, progress against the data date, total/free float, critical path, loop detection; plus comparison against reference dates |
+| `crates/v6-core` | Data model (project, WBS, activities, relationships, constraints, resources, assignments) and working-day calendars |
+| `crates/v6-cpm` | Scheduling engine: forward/backward pass, FS/SS/FF/SF with lags, constraints, progress against the data date, total/free float, critical path, loop detection; resource usage and leveling; comparison against reference dates |
 | `crates/v6-xer` | XER reader/writer. Keeps every table it reads; saving changes only the fields V6 calculates or edits |
 | `crates/v6-app` | The desktop app (`egui`/`eframe`, GPU rendered): WBS-grouped activity table, Gantt chart, details panel, P6 comparison, schedule checks |
+
+## Resources and leveling
+
+Resources (labour, equipment, material) and assignments are read from P6's RSRC, RSRCRATE and TASKRSRC tables. Units mean how many work at once, P6's quantity per hour (1 = one full-time person).
+
+**Level resources** uses a serial schedule-generation method. Activities are placed in priority order (late start, then total float, then early start), each at the earliest day where every resource stays within its limit. Started work and mandatory constraints are never moved. **Level within float only** leaves an activity in place, and reports it, when fixing it would delay the project. The **Resource usage** panel shows a daily histogram on the Gantt timeline, with overloaded days in red.
+
+![Leveling](docs/leveling.png)
 
 ## Build and run
 
@@ -49,7 +57,8 @@ REA is still a good fit for analysing open formats and tools, or for checking V6
 - Scheduling works in whole working days; P6 works in hours. Durations are converted using the calendar's hours per day.
 - Level-of-effort and WBS-summary activities are scheduled like ordinary tasks.
 - As-late-as-possible constraints are ignored.
-- Resources, costs, leveling and baselines are not yet supported.
+- Leveling uses a constant limit per resource and the activity's calendar. Resource calendars, curves and time-varying limits are not used yet. After leveling, float comes from logic only.
+- Costs and baselines are not yet supported.
 - XER files created from scratch in V6 have not yet been tested for import into P6. Files that came from P6 keep all their original tables.
 
 ## Disclaimer

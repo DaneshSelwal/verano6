@@ -138,3 +138,55 @@ fn latin1_bytes_round_trip() {
 fn rejects_non_xer() {
     assert!(matches!(XerFile::parse(b"hello"), Err(XerError::NotXer)));
 }
+
+#[test]
+fn resources_round_trip() {
+    use v6_core::{Assignment, Resource, ResourceKind};
+    let mut s = sample();
+    s.resources.push(Resource {
+        id: 50,
+        code: "CARP".into(),
+        name: "Carpenters".into(),
+        kind: ResourceKind::Labor,
+        max_units_per_day: Some(4.0),
+    });
+    s.resources.push(Resource {
+        id: 51,
+        code: "CONC".into(),
+        name: "Concrete".into(),
+        kind: ResourceKind::Material,
+        max_units_per_day: None,
+    });
+    s.assignments.push(Assignment {
+        activity: 2,
+        resource: 50,
+        units_per_day: 2.5,
+    });
+    s.assignments.push(Assignment {
+        activity: 3,
+        resource: 51,
+        units_per_day: 10.0,
+    });
+    let x = XerFile::parse(&new_xer(&s, None).to_bytes()).unwrap();
+    let back = load_schedule(&x).unwrap();
+    assert_eq!(back.resources, s.resources);
+    assert_eq!(back.assignments, s.assignments);
+}
+
+#[test]
+fn reads_p6_style_resource_tables() {
+    let xer = "ERMHDR\t19.12\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\n%R\t1\tP\t2026-03-02 08:00\n\
+%T\tTASK\n%F\ttask_id\tproj_id\ttask_code\ttask_name\ttarget_drtn_hr_cnt\n%R\t10\t1\tA1\tWork\t40\n\
+%T\tRSRC\n%F\trsrc_id\trsrc_short_name\trsrc_name\trsrc_type\n%R\t7\tELEC\tElectricians\tRT_Labor\n%R\t8\tCRN\tCrane\tRT_Equip\n\
+%T\tRSRCRATE\n%F\trsrc_rate_id\trsrc_id\tmax_qty_per_hr\tstart_date\n%R\t1\t7\t3\t2025-01-01 00:00\n%R\t2\t7\t5\t2026-01-01 00:00\n%R\t3\t7\t9\t2027-01-01 00:00\n\
+%T\tTASKRSRC\n%F\ttaskrsrc_id\ttask_id\trsrc_id\ttarget_qty_per_hr\tremain_qty_per_hr\ttarget_qty\n%R\t1\t10\t7\t2\t2\t80\n%R\t2\t10\t8\t\t\t20\n%E\n";
+    let s = load_schedule(&XerFile::parse(xer.as_bytes()).unwrap()).unwrap();
+    let elec = s.resource(7).unwrap();
+    assert_eq!(elec.max_units_per_day, Some(5.0)); // the rate in force on the data date
+    assert_eq!(s.resource(8).unwrap().kind, v6_core::ResourceKind::Nonlabor);
+    assert_eq!(s.resource(8).unwrap().max_units_per_day, None);
+    assert_eq!(s.assignments[0].units_per_day, 2.0);
+    // No rate: 20 units over 5 days of 8 hours.
+    assert!((s.assignments[1].units_per_day - 0.5).abs() < 1e-9);
+}

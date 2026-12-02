@@ -15,6 +15,21 @@ ERMHDR	19.12	2026-12-02	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %R	13	1	4	N	MEP	Services (MEP)	1
 %R	14	1	5	N	FIN	Finishes	1
 %R	15	1	6	N	HO	Handover	1
+%T	RSRC
+%F	rsrc_id	rsrc_short_name	rsrc_name	rsrc_type
+%R	101	CARP	Carpenters	RT_Labor
+%R	102	ELEC	Electricians	RT_Labor
+%R	103	MEP	MEP fitters	RT_Labor
+%R	104	PNT	Painters	RT_Labor
+%R	105	SCIS	Scissor lifts	RT_Equip
+%R	106	PLB	Plasterboard (sheets)	RT_Mat
+%T	RSRCRATE
+%F	rsrc_rate_id	rsrc_id	max_qty_per_hr	start_date
+%R	1	101	6	2026-01-14 08:00
+%R	2	102	4	2026-01-14 08:00
+%R	3	103	4	2026-01-14 08:00
+%R	4	104	4	2026-01-14 08:00
+%R	5	105	2	2026-01-14 08:00
 %T	TASK
 %F	task_id	proj_id	wbs_id	clndr_id	status_code	task_code	task_name	task_type	target_drtn_hr_cnt	remain_drtn_hr_cnt	act_start_date	act_end_date	cstr_type	cstr_date	cstr_type2	cstr_date2	driving_path_flag	early_start_date	early_end_date	late_start_date	late_end_date	total_float_hr_cnt	free_float_hr_cnt
 %R	1	1	10	1	TK_Complete	M1000	Notice to proceed	TT_Mile	0	0	2026-01-05 08:00	2026-01-05 17:00					N
@@ -70,4 +85,27 @@ ERMHDR	19.12	2026-12-02	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %R	27	21	20	1	1	PR_SS	8
 %R	28	22	20	1	1	PR_FS	0
 %R	29	22	21	1	1	PR_FS	0
+%T	TASKRSRC
+%F	taskrsrc_id	task_id	proj_id	rsrc_id	target_qty_per_hr	remain_qty_per_hr	target_qty	remain_qty
+%R	1	8	1	101	3	3	144	144
+%R	2	9	1	101	4	4	256	256
+%R	3	9	1	105	1	1	64	64
+%R	4	10	1	103	3	3	240	240
+%R	5	10	1	105	1	1	80	80
+%R	6	11	1	102	3	3	192	192
+%R	7	11	1	105	1	1	64	64
+%R	8	12	1	103	2	2	80	80
+%R	9	13	1	101	4	4	192	192
+%R	10	13	1	106	20	20	960	960
+%R	11	14	1	101	3	3	168	168
+%R	12	14	1	105	2	2	112	112
+%R	13	15	1	104	4	4	256	256
+%R	14	16	1	101	2	2	96	96
+%R	15	17	1	103	2	2	64	64
+%R	16	18	1	102	2	2	48	48
+%R	17	19	1	101	3	3	120	120
+%R	18	20	1	101	2	2	64	64
+%R	19	20	1	102	1	1	32	32
+%R	20	20	1	104	1	1	32	32
+%R	21	7	1	101	2	2	32	32
 %E

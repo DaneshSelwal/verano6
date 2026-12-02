@@ -24,7 +24,7 @@ fn main() -> eframe::Result {
         println!("wrote {out}");
         return Ok(());
     }
-    // v6 [file.xer] [--select ACTIVITY_ID] [--screenshot out.png]
+    // v6 [file.xer] [--demo] [--select ID] [--level] [--resources] [--screenshot out.png]
     let mut launch = app::Launch::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -32,6 +32,8 @@ fn main() -> eframe::Result {
             "--screenshot" => launch.screenshot = it.next().map(PathBuf::from),
             "--select" => launch.select = it.next().cloned(),
             "--demo" => launch.demo = true,
+            "--level" => launch.level = true,
+            "--resources" => launch.resources = true,
             _ if !a.starts_with("--") => launch.open = Some(PathBuf::from(a)),
             _ => {}
         }

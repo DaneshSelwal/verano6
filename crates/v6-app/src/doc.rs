@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use v6_core::{ActivityId, Schedule, WbsId};
 use v6_cpm::compare::Comparison;
+use v6_cpm::level::{LevelOptions, LevelReport, Overload, Usage};
 use v6_cpm::{CpmError, ScheduleResult};
 use v6_xer::XerFile;
 
@@ -35,6 +36,11 @@ pub struct Doc {
     pub rows: Vec<Row>,
     /// Row index of each visible activity.
     pub row_of: HashMap<ActivityId, usize>,
+    /// `Some` when the schedule is resource-levelled.
+    pub leveling: Option<LevelOptions>,
+    pub level_report: Option<LevelReport>,
+    pub usage: Usage,
+    pub overloads: Vec<Overload>,
 }
 
 /// Pseudo WBS id for activities without a (known) WBS node.
@@ -51,13 +57,37 @@ impl Doc {
             dirty: false,
             rows: vec![],
             row_of: HashMap::new(),
+            leveling: None,
+            level_report: None,
+            usage: HashMap::new(),
+            overloads: vec![],
         };
         d.recalc(&HashSet::new());
         d
     }
 
     pub fn recalc(&mut self, collapsed: &HashSet<WbsId>) {
-        self.result = v6_cpm::schedule(&self.schedule);
+        match self.leveling {
+            Some(opts) => match v6_cpm::level::level(&self.schedule, opts) {
+                Ok((r, rep)) => {
+                    self.result = Ok(r);
+                    self.level_report = Some(rep);
+                }
+                Err(e) => {
+                    self.result = Err(e);
+                    self.level_report = None;
+                }
+            },
+            None => {
+                self.result = v6_cpm::schedule(&self.schedule);
+                self.level_report = None;
+            }
+        }
+        self.usage = match &self.result {
+            Ok(r) => v6_cpm::level::usage(&self.schedule, r),
+            Err(_) => HashMap::new(),
+        };
+        self.overloads = v6_cpm::level::overloads(&self.schedule, &self.usage);
         self.comparison = match &self.result {
             Ok(r) => v6_cpm::compare::compare(&self.schedule, r),
             Err(_) => Comparison::default(),
