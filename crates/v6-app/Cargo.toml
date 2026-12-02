@@ -1,0 +1,18 @@
+[package]
+name = "v6-app"
+description = "Verano 6 desktop app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "v6"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+eframe = "0.38.0"
+png = "0.18.1"
+rfd = "0.18.0"
+v6-core.workspace = true
+v6-cpm.workspace = true
+v6-xer.workspace = true

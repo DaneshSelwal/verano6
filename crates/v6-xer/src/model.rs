@@ -1,0 +1,572 @@
+//! Mapping between XER tables and the V6 schedule model.
+
+use crate::calendar::{apply_clndr_data, to_clndr_data};
+use crate::{Encoding, Table, XerError, XerFile};
+use chrono::{NaiveDate, NaiveDateTime};
+use std::collections::HashMap;
+use v6_core::calendar::prev;
+use v6_core::{
+    Activity, ActivityKind, Calendar, Constraint, ConstraintKind, Project, ReferenceDates, RelType,
+    Relationship, Schedule, Status, Wbs,
+};
+use v6_cpm::ScheduleResult;
+
+const DATE_FMT: &str = "%Y-%m-%d %H:%M";
+
+fn parse_dt(v: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(v.trim(), DATE_FMT)
+        .ok()
+        .or_else(|| {
+            NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        })
+}
+
+fn start_date(v: Option<&str>) -> Option<NaiveDate> {
+    v.and_then(parse_dt).map(|t| t.date())
+}
+
+/// A finish at midnight belongs to the previous day.
+fn finish_date(v: Option<&str>) -> Option<NaiveDate> {
+    v.and_then(parse_dt).map(|t| {
+        if t.time() == chrono::NaiveTime::MIN {
+            prev(t.date())
+        } else {
+            t.date()
+        }
+    })
+}
+
+fn num(v: Option<&str>) -> Option<f64> {
+    v.and_then(|s| s.trim().parse::<f64>().ok())
+}
+
+fn id(v: Option<&str>) -> Option<u64> {
+    v.and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+fn constraint_kind(code: &str) -> Option<ConstraintKind> {
+    Some(match code {
+        "CS_MSO" => ConstraintKind::StartOn,
+        "CS_MSOA" => ConstraintKind::StartOnOrAfter,
+        "CS_MSOB" => ConstraintKind::StartOnOrBefore,
+        "CS_MEO" => ConstraintKind::FinishOn,
+        "CS_MEOA" => ConstraintKind::FinishOnOrAfter,
+        "CS_MEOB" => ConstraintKind::FinishOnOrBefore,
+        "CS_MANDSTART" => ConstraintKind::MandatoryStart,
+        "CS_MANDFIN" => ConstraintKind::MandatoryFinish,
+        "CS_ALAP" => ConstraintKind::AsLateAsPossible,
+        _ => return None,
+    })
+}
+
+fn constraint_code(k: ConstraintKind) -> &'static str {
+    match k {
+        ConstraintKind::StartOn => "CS_MSO",
+        ConstraintKind::StartOnOrAfter => "CS_MSOA",
+        ConstraintKind::StartOnOrBefore => "CS_MSOB",
+        ConstraintKind::FinishOn => "CS_MEO",
+        ConstraintKind::FinishOnOrAfter => "CS_MEOA",
+        ConstraintKind::FinishOnOrBefore => "CS_MEOB",
+        ConstraintKind::MandatoryStart => "CS_MANDSTART",
+        ConstraintKind::MandatoryFinish => "CS_MANDFIN",
+        ConstraintKind::AsLateAsPossible => "CS_ALAP",
+    }
+}
+
+fn kind_code(k: ActivityKind) -> &'static str {
+    match k {
+        ActivityKind::Task => "TT_Task",
+        ActivityKind::StartMilestone => "TT_Mile",
+        ActivityKind::FinishMilestone => "TT_FinMile",
+        ActivityKind::LevelOfEffort => "TT_LOE",
+        ActivityKind::WbsSummary => "TT_WBS",
+        ActivityKind::ResourceDependent => "TT_Rsrc",
+    }
+}
+
+fn status_code(s: Status) -> &'static str {
+    match s {
+        Status::NotStarted => "TK_NotStart",
+        Status::InProgress => "TK_Active",
+        Status::Completed => "TK_Complete",
+    }
+}
+
+fn rel_code(k: RelType) -> &'static str {
+    match k {
+        RelType::FinishToStart => "PR_FS",
+        RelType::StartToStart => "PR_SS",
+        RelType::FinishToFinish => "PR_FF",
+        RelType::StartToFinish => "PR_SF",
+    }
+}
+
+/// Build a V6 schedule from an XER file. When the file holds several
+/// projects, the one with the most activities is loaded.
+pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
+    let pt = x
+        .table("PROJECT")
+        .ok_or(XerError::MissingTable("PROJECT"))?;
+    let tt = x.table("TASK").ok_or(XerError::MissingTable("TASK"))?;
+
+    let mut task_count: HashMap<u64, usize> = HashMap::new();
+    for r in &tt.rows {
+        if let Some(p) = id(tt.get(r, "proj_id")) {
+            *task_count.entry(p).or_default() += 1;
+        }
+    }
+    let prow = pt
+        .rows
+        .iter()
+        .max_by_key(|r| {
+            id(pt.get(r, "proj_id"))
+                .and_then(|p| task_count.get(&p).copied())
+                .unwrap_or(0)
+        })
+        .ok_or(XerError::NoProject)?;
+    let proj_id = id(pt.get(prow, "proj_id")).ok_or(XerError::NoProject)?;
+    let data_date = start_date(pt.get(prow, "last_recalc_date"))
+        .or_else(|| start_date(pt.get(prow, "plan_start_date")))
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+
+    // Calendars.
+    let mut calendars = Vec::new();
+    if let Some(ct) = x.table("CALENDAR") {
+        for r in &ct.rows {
+            let Some(cid) = id(ct.get(r, "clndr_id")) else {
+                continue;
+            };
+            let mut c = Calendar::standard(cid);
+            c.name = ct.get(r, "clndr_name").unwrap_or("Calendar").into();
+            if let Some(h) = num(ct.get(r, "day_hr_cnt")).filter(|&h| h > 0.0) {
+                c.hours_per_day = h;
+            }
+            if let Some(data) = ct.get(r, "clndr_data") {
+                apply_clndr_data(&mut c, data);
+            }
+            calendars.push(c);
+        }
+    }
+    let default_calendar = id(pt.get(prow, "clndr_id")).or_else(|| {
+        let ct = x.table("CALENDAR")?;
+        ct.rows
+            .iter()
+            .find(|r| ct.get(r, "default_flag") == Some("Y"))
+            .and_then(|r| id(ct.get(r, "clndr_id")))
+    });
+    if calendars.is_empty() {
+        calendars.push(Calendar::standard(0));
+    }
+    let hpd: HashMap<u64, f64> = calendars.iter().map(|c| (c.id, c.hours_per_day)).collect();
+    let default_hpd = default_calendar
+        .and_then(|c| hpd.get(&c).copied())
+        .unwrap_or(8.0);
+
+    let project = Project {
+        id: proj_id,
+        code: pt.get(prow, "proj_short_name").unwrap_or("").into(),
+        name: pt.get(prow, "proj_short_name").unwrap_or("Project").into(),
+        data_date,
+        default_calendar,
+    };
+    let mut s = Schedule::new(project);
+    s.calendars = calendars;
+
+    // WBS.
+    if let Some(wt) = x.table("PROJWBS") {
+        for r in &wt.rows {
+            if id(wt.get(r, "proj_id")) != Some(proj_id) {
+                continue;
+            }
+            let Some(wid) = id(wt.get(r, "wbs_id")) else {
+                continue;
+            };
+            if wt.get(r, "proj_node_flag") == Some("Y") {
+                // The project's own root node: use its name for the project.
+                if let Some(n) = wt.get(r, "wbs_name") {
+                    s.project.name = n.into();
+                }
+            }
+            s.wbs.push(Wbs {
+                id: wid,
+                parent: id(wt.get(r, "parent_wbs_id")),
+                code: wt.get(r, "wbs_short_name").unwrap_or("").into(),
+                name: wt.get(r, "wbs_name").unwrap_or("").into(),
+                seq: num(wt.get(r, "seq_num")).unwrap_or(0.0) as i64,
+            });
+        }
+    }
+
+    // Activities.
+    for r in &tt.rows {
+        if id(tt.get(r, "proj_id")) != Some(proj_id) {
+            continue;
+        }
+        let Some(tid) = id(tt.get(r, "task_id")) else {
+            continue;
+        };
+        let cal = id(tt.get(r, "clndr_id"));
+        let h = cal
+            .and_then(|c| hpd.get(&c).copied())
+            .unwrap_or(default_hpd);
+        let days = |field: &str| num(tt.get(r, field)).map(|v| (v / h).round() as i64);
+        let mut a = Activity::new(
+            tid,
+            tt.get(r, "task_code").unwrap_or(""),
+            tt.get(r, "task_name").unwrap_or(""),
+            0,
+        );
+        a.wbs = id(tt.get(r, "wbs_id"));
+        a.calendar = cal;
+        a.kind = match tt.get(r, "task_type").unwrap_or("TT_Task") {
+            "TT_Mile" => ActivityKind::StartMilestone,
+            "TT_FinMile" => ActivityKind::FinishMilestone,
+            "TT_LOE" => ActivityKind::LevelOfEffort,
+            "TT_WBS" => ActivityKind::WbsSummary,
+            "TT_Rsrc" => ActivityKind::ResourceDependent,
+            _ => ActivityKind::Task,
+        };
+        a.status = match tt.get(r, "status_code").unwrap_or("TK_NotStart") {
+            "TK_Active" => Status::InProgress,
+            "TK_Complete" => Status::Completed,
+            _ => Status::NotStarted,
+        };
+        a.duration_days = days("target_drtn_hr_cnt").unwrap_or(0);
+        a.remaining_days = days("remain_drtn_hr_cnt").unwrap_or(a.duration_days);
+        a.actual_start = start_date(tt.get(r, "act_start_date"));
+        a.actual_finish = finish_date(tt.get(r, "act_end_date"));
+        for (k, d) in [("cstr_type", "cstr_date"), ("cstr_type2", "cstr_date2")] {
+            if let Some(kind) = tt.get(r, k).and_then(constraint_kind) {
+                let is_finish = matches!(
+                    kind,
+                    ConstraintKind::FinishOn
+                        | ConstraintKind::FinishOnOrAfter
+                        | ConstraintKind::FinishOnOrBefore
+                        | ConstraintKind::MandatoryFinish
+                );
+                let date = if is_finish {
+                    finish_date(tt.get(r, d))
+                } else {
+                    start_date(tt.get(r, d))
+                };
+                a.constraints.push(Constraint { kind, date });
+            }
+        }
+        let reference = ReferenceDates {
+            early_start: start_date(tt.get(r, "early_start_date")),
+            early_finish: finish_date(tt.get(r, "early_end_date")),
+            late_start: start_date(tt.get(r, "late_start_date")),
+            late_finish: finish_date(tt.get(r, "late_end_date")),
+            total_float_days: num(tt.get(r, "total_float_hr_cnt")).map(|v| v / h),
+            free_float_days: num(tt.get(r, "free_float_hr_cnt")).map(|v| v / h),
+        };
+        if reference != ReferenceDates::default() {
+            a.reference = Some(reference);
+        }
+        s.activities.push(a);
+    }
+
+    // Relationships.
+    if let Some(rt) = x.table("TASKPRED") {
+        let known: std::collections::HashSet<u64> = s.activities.iter().map(|a| a.id).collect();
+        for r in &rt.rows {
+            let (Some(succ), Some(pred)) =
+                (id(rt.get(r, "task_id")), id(rt.get(r, "pred_task_id")))
+            else {
+                continue;
+            };
+            if !known.contains(&succ) || !known.contains(&pred) {
+                continue; // Links to other projects are outside this schedule.
+            }
+            let kind = match rt.get(r, "pred_type").unwrap_or("PR_FS") {
+                "PR_SS" => RelType::StartToStart,
+                "PR_FF" => RelType::FinishToFinish,
+                "PR_SF" => RelType::StartToFinish,
+                _ => RelType::FinishToStart,
+            };
+            let h = s
+                .activity(succ)
+                .and_then(|a| a.calendar)
+                .and_then(|c| hpd.get(&c).copied())
+                .unwrap_or(default_hpd);
+            let lag_days = num(rt.get(r, "lag_hr_cnt"))
+                .map(|v| (v / h).round() as i64)
+                .unwrap_or(0);
+            s.relationships.push(Relationship {
+                predecessor: pred,
+                successor: succ,
+                kind,
+                lag_days,
+            });
+        }
+    }
+    Ok(s)
+}
+
+fn fmt_start(d: NaiveDate) -> String {
+    format!("{} 08:00", d.format("%Y-%m-%d"))
+}
+
+fn fmt_finish(d: NaiveDate) -> String {
+    format!("{} 17:00", d.format("%Y-%m-%d"))
+}
+
+fn hours(days: f64, hpd: f64) -> String {
+    let h = days * hpd;
+    if h.fract() == 0.0 {
+        format!("{h:.0}")
+    } else {
+        format!("{h}")
+    }
+}
+
+/// Write V6's edits and calculated dates into the TASK table of `x`, leaving
+/// all other tables and fields as they were.
+pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
+    if let Some(pt) = x.table_mut("PROJECT") {
+        for i in 0..pt.rows.len() {
+            if id(pt.get(&pt.rows[i], "proj_id")) == Some(s.project.id) {
+                pt.set(i, "scd_end_date", fmt_finish(r.project_finish_date));
+            }
+        }
+    }
+    let Some(tt) = x.table_mut("TASK") else {
+        return;
+    };
+    let by_id: HashMap<u64, &Activity> = s.activities.iter().map(|a| (a.id, a)).collect();
+    for i in 0..tt.rows.len() {
+        let Some(a) = id(tt.get(&tt.rows[i], "task_id")).and_then(|t| by_id.get(&t)) else {
+            continue;
+        };
+        let hpd = s.calendar_for(a).hours_per_day;
+        tt.set(i, "task_name", a.name.clone());
+        tt.set(i, "target_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
+        if a.status == Status::NotStarted {
+            tt.set(i, "remain_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
+        }
+        let Some(res) = r.activities.get(&a.id) else {
+            continue;
+        };
+        if a.status != Status::Completed {
+            tt.set(i, "early_start_date", fmt_start(res.start));
+            tt.set(i, "early_end_date", fmt_finish(res.finish));
+            tt.set(i, "late_start_date", fmt_start(res.late_start_date));
+            tt.set(i, "late_end_date", fmt_finish(res.late_finish_date));
+        }
+        if let Some(tf) = res.total_float {
+            tt.set(i, "total_float_hr_cnt", hours(tf as f64, hpd));
+        }
+        if let Some(ff) = res.free_float {
+            tt.set(i, "free_float_hr_cnt", hours(ff as f64, hpd));
+        }
+        tt.set(
+            i,
+            "driving_path_flag",
+            if res.critical { "Y".into() } else { "N".into() },
+        );
+    }
+}
+
+/// Create a new XER file for a schedule that did not come from one.
+/// Contains the tables V6 reads: CALENDAR, PROJECT, PROJWBS, TASK, TASKPRED.
+pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
+    let today = chrono::Local::now().date_naive();
+    let header = format!(
+        "ERMHDR\t19.12\t{}\tProject\tV6\tV6\tdbxDatabaseNoName\tProject Management\tUSD",
+        today.format("%Y-%m-%d")
+    );
+
+    let mut cal = Table::new(
+        "CALENDAR",
+        &[
+            "clndr_id",
+            "default_flag",
+            "clndr_name",
+            "proj_id",
+            "base_clndr_id",
+            "last_chng_date",
+            "clndr_type",
+            "day_hr_cnt",
+            "week_hr_cnt",
+            "month_hr_cnt",
+            "year_hr_cnt",
+            "rsrc_private",
+            "clndr_data",
+        ],
+    );
+    for (i, c) in s.calendars.iter().enumerate() {
+        let wk = c.work_week.iter().filter(|&&w| w).count() as f64 * c.hours_per_day;
+        cal.rows.push(vec![
+            c.id.to_string(),
+            if i == 0 { "Y".into() } else { "N".into() },
+            c.name.clone(),
+            String::new(),
+            String::new(),
+            format!("{} 00:00", today.format("%Y-%m-%d")),
+            "CA_Base".into(),
+            hours(1.0, c.hours_per_day),
+            hours(1.0, wk),
+            hours(1.0, wk * 52.0 / 12.0),
+            hours(1.0, wk * 52.0),
+            "N".into(),
+            to_clndr_data(c),
+        ]);
+    }
+
+    let cal_id = s
+        .project
+        .default_calendar
+        .or(s.calendars.first().map(|c| c.id))
+        .unwrap_or(0);
+    let mut proj = Table::new(
+        "PROJECT",
+        &[
+            "proj_id",
+            "proj_short_name",
+            "clndr_id",
+            "plan_start_date",
+            "last_recalc_date",
+            "scd_end_date",
+        ],
+    );
+    proj.rows.push(vec![
+        s.project.id.to_string(),
+        if s.project.code.is_empty() {
+            s.project.name.clone()
+        } else {
+            s.project.code.clone()
+        },
+        cal_id.to_string(),
+        fmt_start(s.project.data_date),
+        fmt_start(s.project.data_date),
+        r.map(|r| fmt_finish(r.project_finish_date))
+            .unwrap_or_default(),
+    ]);
+
+    let mut wbs = Table::new(
+        "PROJWBS",
+        &[
+            "wbs_id",
+            "proj_id",
+            "seq_num",
+            "proj_node_flag",
+            "wbs_short_name",
+            "wbs_name",
+            "parent_wbs_id",
+        ],
+    );
+    for w in &s.wbs {
+        wbs.rows.push(vec![
+            w.id.to_string(),
+            s.project.id.to_string(),
+            w.seq.to_string(),
+            if w.parent.is_none() {
+                "Y".into()
+            } else {
+                "N".into()
+            },
+            w.code.clone(),
+            w.name.clone(),
+            w.parent.map(|p| p.to_string()).unwrap_or_default(),
+        ]);
+    }
+
+    let mut task = Table::new(
+        "TASK",
+        &[
+            "task_id",
+            "proj_id",
+            "wbs_id",
+            "clndr_id",
+            "status_code",
+            "task_code",
+            "task_name",
+            "task_type",
+            "target_drtn_hr_cnt",
+            "remain_drtn_hr_cnt",
+            "act_start_date",
+            "act_end_date",
+            "cstr_type",
+            "cstr_date",
+            "cstr_type2",
+            "cstr_date2",
+        ],
+    );
+    for a in &s.activities {
+        let hpd = s.calendar_for(a).hours_per_day;
+        let c = |n: usize| a.constraints.get(n);
+        let cdate = |n: usize| {
+            c(n).and_then(|c| {
+                c.date.map(|d| match c.kind {
+                    ConstraintKind::FinishOn
+                    | ConstraintKind::FinishOnOrAfter
+                    | ConstraintKind::FinishOnOrBefore
+                    | ConstraintKind::MandatoryFinish => fmt_finish(d),
+                    _ => fmt_start(d),
+                })
+            })
+            .unwrap_or_default()
+        };
+        task.rows.push(vec![
+            a.id.to_string(),
+            s.project.id.to_string(),
+            a.wbs.map(|w| w.to_string()).unwrap_or_default(),
+            a.calendar.unwrap_or(cal_id).to_string(),
+            status_code(a.status).into(),
+            a.code.clone(),
+            a.name.clone(),
+            kind_code(a.kind).into(),
+            hours(a.duration_days as f64, hpd),
+            hours(a.remaining_days as f64, hpd),
+            a.actual_start.map(fmt_start).unwrap_or_default(),
+            a.actual_finish.map(fmt_finish).unwrap_or_default(),
+            c(0).map(|c| constraint_code(c.kind).to_string())
+                .unwrap_or_default(),
+            cdate(0),
+            c(1).map(|c| constraint_code(c.kind).to_string())
+                .unwrap_or_default(),
+            cdate(1),
+        ]);
+    }
+
+    let mut pred = Table::new(
+        "TASKPRED",
+        &[
+            "task_pred_id",
+            "task_id",
+            "pred_task_id",
+            "proj_id",
+            "pred_proj_id",
+            "pred_type",
+            "lag_hr_cnt",
+        ],
+    );
+    for (i, rel) in s.relationships.iter().enumerate() {
+        let hpd = s
+            .activity(rel.successor)
+            .map(|a| s.calendar_for(a).hours_per_day)
+            .unwrap_or(8.0);
+        pred.rows.push(vec![
+            (i + 1).to_string(),
+            rel.successor.to_string(),
+            rel.predecessor.to_string(),
+            s.project.id.to_string(),
+            s.project.id.to_string(),
+            rel_code(rel.kind).into(),
+            hours(rel.lag_days as f64, hpd),
+        ]);
+    }
+
+    let mut x = XerFile {
+        header,
+        tables: vec![cal, proj, wbs, task, pred],
+        encoding: Encoding::Utf8,
+        crlf: true,
+    };
+    if let Some(r) = r {
+        update_xer(&mut x, s, r);
+    }
+    x
+}
