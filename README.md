@@ -50,7 +50,7 @@ An XER exported from P6 contains P6's own calculated dates. V6 recalculates the 
 4. **Followed PhotoCraft's clean-room approach instead.** Like [PhotoCraft](https://github.com/storytold/photocraft), an open-source clean-room Photoshop alternative, V6 is built from public knowledge only: textbook CPM scheduling and the documented XER export format.
 5. **Checks behaviour from the outside, not the code.** V6 compares its results with the dates P6 writes into its own XER exports, the way PhotoCraft compares its renders with Photoshop's output.
 
-REA is still a good fit for analysing open formats and tools, or for checking V6's own release builds (for example `rea audit-release-exposure`).
+Because REA was never needed to build V6, it has since been removed from the workspace. V6 has no dependency on it.
 
 ## Current limits (v1)
 
