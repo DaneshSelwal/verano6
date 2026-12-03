@@ -8,7 +8,7 @@
 mod calendar;
 mod model;
 
-pub use model::{load_schedule, new_xer, update_xer};
+pub use model::{load_project, load_schedule, new_xer, project_list, update_xer};
 
 use std::fmt;
 

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use v6_core::calendar::prev;
 use v6_core::{
     Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, CriticalBy,
-    FloatKind, LagCalendar, ProgressLogic, Project, ReferenceDates, RelType, Relationship,
-    Resource, ResourceKind, Schedule, ScheduleOptions, Status, Wbs,
+    FloatKind, LagCalendar, LevelKey, LevelSettings, ProgressLogic, Project, ReferenceDates,
+    RelType, Relationship, Resource, ResourceKind, Schedule, ScheduleOptions, Status, Wbs,
 };
 use v6_cpm::ScheduleResult;
 
@@ -145,8 +145,10 @@ fn lag_calendar(code: &str) -> LagCalendar {
         LagCalendar::TwentyFourHour
     } else if c.contains("proj") {
         LagCalendar::ProjectDefault
-    } else {
+    } else if c.contains("succ") {
         LagCalendar::Successor
+    } else {
+        LagCalendar::default()
     }
 }
 
@@ -162,6 +164,177 @@ fn lag_calendar_code(k: LagCalendar) -> &'static str {
 fn longest_path(code: &str) -> bool {
     let c = code.to_ascii_lowercase();
     c.contains("driv") || c.contains("long")
+}
+
+/// P6 field names used in a leveling priority list.
+fn level_key(field: &str) -> Option<LevelKey> {
+    Some(match field {
+        "early_start_date" => LevelKey::EarlyStart,
+        "early_end_date" => LevelKey::EarlyFinish,
+        "late_start_date" => LevelKey::LateStart,
+        "late_end_date" => LevelKey::LateFinish,
+        "total_float_hr_cnt" => LevelKey::TotalFloat,
+        "task_code" => LevelKey::ActivityId,
+        _ => return None,
+    })
+}
+
+fn level_key_field(k: LevelKey) -> &'static str {
+    match k {
+        LevelKey::EarlyStart => "early_start_date",
+        LevelKey::EarlyFinish => "early_end_date",
+        LevelKey::LateStart => "late_start_date",
+        LevelKey::LateFinish => "late_end_date",
+        LevelKey::TotalFloat => "total_float_hr_cnt",
+        LevelKey::ActivityId => "task_code",
+    }
+}
+
+/// SCHEDOPTIONS.LevelPriorityList, e.g. `early_start_date,/ASC` entries
+/// separated by DEL characters. Fields V6 has no equivalent for (such as
+/// activity priority) are skipped.
+fn parse_level_priority(code: &str) -> Vec<(LevelKey, bool)> {
+    code.split('\u{7f}')
+        .filter_map(|e| {
+            let field = e.split(',').next()?.trim();
+            let desc = e.rsplit('/').next()?.trim().eq_ignore_ascii_case("DESC");
+            Some((level_key(field)?, desc))
+        })
+        .collect()
+}
+
+fn level_priority_code(list: &[(LevelKey, bool)]) -> String {
+    let mut out = String::new();
+    for &(k, desc) in list {
+        out.push_str(level_key_field(k));
+        out.push_str(if desc { ",/DESC" } else { ",/ASC" });
+        out.push('\u{7f}');
+    }
+    out.push_str("\u{7f}\u{7f}");
+    out
+}
+
+/// Leveling settings from SCHEDOPTIONS and RSRCLEVELLIST.
+fn load_level(x: &XerFile, proj_id: u64, hpd: f64) -> LevelSettings {
+    let mut l = LevelSettings::default();
+    let Some(st) = x.table("SCHEDOPTIONS") else {
+        return l;
+    };
+    let Some(r) = st
+        .rows
+        .iter()
+        .find(|r| id(st.get(r, "proj_id")) == Some(proj_id))
+    else {
+        return l;
+    };
+    l.within_float = flag(st.get(r, "level_within_float_flag")).unwrap_or(false);
+    l.preserve_min_float =
+        (num(st.get(r, "level_float_thrs_cnt")).unwrap_or(0.0) / hpd).round() as i64;
+    l.max_overallocation_pct = num(st.get(r, "level_over_alloc_pct")).unwrap_or(0.0);
+    if let Some(c) = st.get(r, "LevelPriorityList") {
+        l.priority = parse_level_priority(c);
+    }
+    if flag(st.get(r, "level_all_rsrc_flag")) == Some(false) {
+        let so = id(st.get(r, "schedoptions_id"));
+        l.resources = Some(
+            x.table("RSRCLEVELLIST")
+                .map(|t| {
+                    t.rows
+                        .iter()
+                        .filter(|lr| id(t.get(lr, "schedoptions_id")) == so)
+                        .filter_map(|lr| id(t.get(lr, "rsrc_id")))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
+    }
+    l
+}
+
+/// Write leveling settings back, changing only values that differ.
+fn store_level(x: &mut XerFile, s: &Schedule) {
+    let l = &s.level;
+    let hpd = s.default_calendar().hours_per_day;
+    let Some(st) = x.table_mut("SCHEDOPTIONS") else {
+        return;
+    };
+    let Some(i) = st
+        .rows
+        .iter()
+        .position(|r| id(st.get(r, "proj_id")) == Some(s.project.id))
+    else {
+        return;
+    };
+    let get = |st: &Table, f: &str| st.get(&st.rows[i], f).map(str::to_owned);
+    let so = get(st, "schedoptions_id");
+    if flag(get(st, "level_within_float_flag").as_deref()).unwrap_or(false) != l.within_float {
+        st.set(i, "level_within_float_flag", yn(l.within_float));
+    }
+    let old_min =
+        (num(get(st, "level_float_thrs_cnt").as_deref()).unwrap_or(0.0) / hpd).round() as i64;
+    if old_min != l.preserve_min_float {
+        st.set(
+            i,
+            "level_float_thrs_cnt",
+            hours(l.preserve_min_float as f64, hpd),
+        );
+    }
+    let old_pct = num(get(st, "level_over_alloc_pct").as_deref()).unwrap_or(0.0);
+    if (old_pct - l.max_overallocation_pct).abs() > 1e-9 {
+        st.set(i, "level_over_alloc_pct", num_str(l.max_overallocation_pct));
+    }
+    let old_priority = get(st, "LevelPriorityList")
+        .map(|c| parse_level_priority(&c))
+        .unwrap_or_default();
+    if old_priority != l.priority {
+        st.set(i, "LevelPriorityList", level_priority_code(&l.priority));
+    }
+    let all = l.resources.is_none();
+    if flag(get(st, "level_all_rsrc_flag").as_deref()).unwrap_or(true) != all {
+        st.set(i, "level_all_rsrc_flag", yn(all));
+    }
+    let (Some(list), Some(so)) = (&l.resources, so) else {
+        return;
+    };
+    if x.table("RSRCLEVELLIST").is_none() {
+        x.tables.push(Table::new(
+            "RSRCLEVELLIST",
+            &["rsrc_level_list_id", "schedoptions_id", "rsrc_id"],
+        ));
+    }
+    let Some(t) = x.table_mut("RSRCLEVELLIST") else {
+        return;
+    };
+    let mine = |t: &Table, r: &[String]| t.get(r, "schedoptions_id") == Some(so.as_str());
+    let mut old: Vec<u64> = t
+        .rows
+        .iter()
+        .filter(|r| mine(t, r))
+        .filter_map(|r| id(t.get(r, "rsrc_id")))
+        .collect();
+    let mut new = list.clone();
+    old.sort_unstable();
+    new.sort_unstable();
+    new.dedup();
+    if old == new {
+        return;
+    }
+    let mut next_id = t
+        .rows
+        .iter()
+        .filter_map(|r| id(t.get(r, "rsrc_level_list_id")))
+        .max()
+        .unwrap_or(0);
+    let keep: Vec<Vec<String>> = t.rows.iter().filter(|r| !mine(t, r)).cloned().collect();
+    t.rows = keep;
+    for r in new {
+        next_id += 1;
+        let n = t.rows.len();
+        t.rows.push(Vec::new());
+        t.set(n, "rsrc_level_list_id", next_id.to_string());
+        t.set(n, "schedoptions_id", so.clone());
+        t.set(n, "rsrc_id", r.to_string());
+    }
 }
 
 /// Schedule options from PROJECT and SCHEDOPTIONS.
@@ -323,6 +496,39 @@ pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
         })
         .ok_or(XerError::NoProject)?;
     let proj_id = id(pt.get(prow, "proj_id")).ok_or(XerError::NoProject)?;
+    load_project(x, proj_id)
+}
+
+/// The projects in an XER file: id, short name and number of activities.
+pub fn project_list(x: &XerFile) -> Vec<(u64, String, usize)> {
+    let (Some(pt), Some(tt)) = (x.table("PROJECT"), x.table("TASK")) else {
+        return Vec::new();
+    };
+    pt.rows
+        .iter()
+        .filter_map(|r| {
+            let p = id(pt.get(r, "proj_id"))?;
+            let n = tt
+                .rows
+                .iter()
+                .filter(|t| id(tt.get(t, "proj_id")) == Some(p))
+                .count();
+            Some((p, pt.get(r, "proj_short_name").unwrap_or("").to_string(), n))
+        })
+        .collect()
+}
+
+/// Build a V6 schedule for one project in an XER file.
+pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
+    let pt = x
+        .table("PROJECT")
+        .ok_or(XerError::MissingTable("PROJECT"))?;
+    let tt = x.table("TASK").ok_or(XerError::MissingTable("TASK"))?;
+    let prow = pt
+        .rows
+        .iter()
+        .find(|r| id(pt.get(r, "proj_id")) == Some(proj_id))
+        .ok_or(XerError::NoProject)?;
     let data_date = start_date(pt.get(prow, "last_recalc_date"))
         .or_else(|| start_date(pt.get(prow, "plan_start_date")))
         .unwrap_or_else(|| chrono::Local::now().date_naive());
@@ -371,6 +577,7 @@ pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
     let mut s = Schedule::new(project);
     s.calendars = calendars;
     s.options = load_options(x, pt, prow, proj_id, default_hpd);
+    s.level = load_level(x, proj_id, default_hpd);
 
     // WBS.
     if let Some(wt) = x.table("PROJWBS") {
@@ -625,6 +832,7 @@ fn hours(days: f64, hpd: f64) -> String {
 /// all other tables and fields as they were.
 pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
     store_options(x, s);
+    store_level(x, s);
     if let Some(pt) = x.table_mut("PROJECT") {
         for i in 0..pt.rows.len() {
             if id(pt.get(&pt.rows[i], "proj_id")) == Some(s.project.id) {
@@ -935,7 +1143,10 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
     };
     match r {
         Some(r) => update_xer(&mut x, s, r),
-        None => store_options(&mut x, s),
+        None => {
+            store_options(&mut x, s);
+            store_level(&mut x, s);
+        }
     }
     x
 }

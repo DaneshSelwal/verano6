@@ -110,5 +110,5 @@ ERMHDR	19.12	2026-12-03	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %R	21	7	1	101	2	2	32	32
 %T	SCHEDOPTIONS
 %F	schedoptions_id	proj_id	sched_retained_logic	sched_progress_override	sched_open_critical_flag	sched_use_expect_end_flag	sched_lag_early_start_flag	sched_float_type	sched_calendar_on_relationship_lag
-%R	1	1	Y	N	N	Y	N	FT_FF	rcal_Successor
+%R	1	1	Y	N	N	Y	Y	FT_FF	rcal_Predecessor
 %E

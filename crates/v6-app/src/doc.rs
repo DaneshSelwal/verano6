@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use v6_core::{ActivityId, Schedule, WbsId};
 use v6_cpm::compare::Comparison;
-use v6_cpm::level::{LevelOptions, LevelReport, Overload, Usage};
+use v6_cpm::level::{LevelReport, Overload, Usage};
 use v6_cpm::{CpmError, ScheduleResult};
 use v6_xer::XerFile;
 
@@ -36,8 +36,8 @@ pub struct Doc {
     pub rows: Vec<Row>,
     /// Row index of each visible activity.
     pub row_of: HashMap<ActivityId, usize>,
-    /// `Some` when the schedule is resource-levelled.
-    pub leveling: Option<LevelOptions>,
+    /// True when the schedule is resource-levelled (using `schedule.level`).
+    pub levelled: bool,
     pub level_report: Option<LevelReport>,
     pub usage: Usage,
     pub overloads: Vec<Overload>,
@@ -57,7 +57,7 @@ impl Doc {
             dirty: false,
             rows: vec![],
             row_of: HashMap::new(),
-            leveling: None,
+            levelled: false,
             level_report: None,
             usage: HashMap::new(),
             overloads: vec![],
@@ -67,8 +67,8 @@ impl Doc {
     }
 
     pub fn recalc(&mut self, collapsed: &HashSet<WbsId>) {
-        match self.leveling {
-            Some(opts) => match v6_cpm::level::level(&self.schedule, opts) {
+        match self.levelled {
+            true => match v6_cpm::level::level(&self.schedule, &self.schedule.level) {
                 Ok((r, rep)) => {
                     self.result = Ok(r);
                     self.level_report = Some(rep);
@@ -78,7 +78,7 @@ impl Doc {
                     self.level_report = None;
                 }
             },
-            None => {
+            false => {
                 self.result = v6_cpm::schedule(&self.schedule);
                 self.level_report = None;
             }

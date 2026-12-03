@@ -22,8 +22,8 @@ V6 follows the scheduling behaviour that Oracle describes in its public P6 Profe
 - **Progressed activities:** retained logic (remaining work waits for its predecessors) or progress override (it carries on from the data date). Actual dates is treated like progress override for now.
 - **Critical activities:** total float at or below a limit, or the longest path (activities finishing at the project finish and every activity that drives them).
 - **Total float:** start float, finish float, or the smaller of the two.
-- **Lag calendar:** the successor's, the predecessor's, a 24-hour calendar (every day), or the project default.
-- **Start-to-start lag:** counted from the predecessor's actual start, or from its early start minus the lag already used.
+- **Lag calendar:** the predecessor's (the default, as in P6), the successor's, a 24-hour calendar (every day), or the project default.
+- **Start-to-start lag:** counted from the predecessor's early start minus the lag already used (the default, as in P6), or from its actual start.
 - **Must finish by:** late dates are calculated back from this date.
 - **Open-ended activities critical:** an activity with no successor gets no float beyond its own finish.
 - **Expected finish dates:** work finishes on its expected finish date.
@@ -44,7 +44,11 @@ V6 also schedules these the way P6 describes them:
 
 Resources (labour, equipment, material) and assignments are read from P6's RSRC, RSRCRATE and TASKRSRC tables. Units mean how many work at once, P6's quantity per hour (1 = one full-time person).
 
-**Level resources** uses a serial schedule-generation method. Activities are placed in priority order (late start, then total float, then early start), each at the earliest day where every resource stays within its limit. Started work and mandatory constraints are never moved. **Leveling options** can limit delays to an activity's total float. They can also keep a minimum amount of float, and let resources go over their limit by a set percentage before an activity is reported as unresolved. Level-of-effort and WBS-summary activities are never moved. The **Resource usage** panel shows a daily histogram on the Gantt timeline, with overloaded days in red.
+**Level resources** uses a serial schedule-generation method. Activities are placed in priority order, each at the earliest day where every levelled resource stays within its limit. Started work and mandatory constraints are never moved, and neither are level-of-effort and WBS-summary activities. **Leveling options** set the priorities: any of early or late start, early or late finish, total float or activity ID, ascending or descending. Ties go to late start, total float, early start and ID. The options also choose which resources to level and can limit delays to an activity's total float. Within float, they can keep a minimum amount of float and let resources go over their limit by a set percentage before an activity is reported as unresolved. These settings are read from and saved to P6's SCHEDOPTIONS and RSRCLEVELLIST tables.
+
+After leveling, late dates and float follow the levelled order, as in P6. Each delayed activity is treated as following the activity on the same resource that freed it up.
+
+The **Resource usage** panel shows a daily histogram on the Gantt timeline, with overloaded days in red.
 
 ![Leveling](docs/leveling.png)
 
@@ -63,7 +67,18 @@ Command-line options: `v6 [file.xer] [--demo] [--select ACTIVITY_ID] [--level] [
 
 ## Checking against P6
 
-An XER exported from P6 contains P6's own calculated dates. V6 recalculates the schedule and compares its answers with P6's (**Schedule → Compare with P6 dates**). Every real export becomes a test case.
+An XER exported from P6 contains P6's own calculated dates. V6 recalculates the schedule and compares its answers with P6's (**Schedule → Compare with P6 dates**). Every real export becomes a test case. To check every project in a file from the command line:
+
+```sh
+cargo run -p v6-xer --example compare_xer -- file.xer [mismatches-to-show] [--level]
+```
+
+Use `--level` when P6 levelled the file before exporting.
+
+The first public P6 export tested is the workshop file from Packt's P6 courses (MIT licence, not included here). It holds 12 projects with activities, covering logic, constraints, two calendars, progress updates (retained logic and progress override) and a levelled schedule. V6 matches P6's early dates, late dates and total float on 9 of the 12 projects. The other three differ only through known limits:
+
+- Two copies of a schedule with a 1.5-day remaining duration. V6 works in whole days.
+- One schedule with no relationships, where unlinked milestones sit at the day boundary.
 
 ## How REA fits in
 
@@ -79,12 +94,14 @@ Because REA was never needed to build V6, it has since been removed from the wor
 
 ## Current limits (v1)
 
-- Scheduling works in whole working days; P6 works in hours. Durations are converted using the calendar's hours per day.
+- Scheduling works in whole working days; P6 works in hours. Durations are converted using the calendar's hours per day, so part-day durations (such as 1.5 days) round up.
+- A milestone with no relationships sits at the day boundary. Its date can then differ from P6's by a day, and its float by one.
+- P6 XML files are not read yet; only XER.
 - "Actual dates" progress logic is scheduled like progress override.
 - Multiple float paths, driving/non-driving resources, resource-dependent activities on resource calendars and external (cross-project) links are not supported yet.
-- Leveling priorities are fixed (late start, total float, early start, ID); P6 lets you choose them.
+- Leveling has no activity-priority field yet. A P6 priority list that sorts on it is read without that entry.
 - Schedule check targets are V6 defaults. The baseline checks (late activities, BEI) need baselines, which V6 doesn't support yet.
-- Leveling uses a constant limit per resource and the activity's calendar. Resource calendars, curves and time-varying limits are not used yet. After leveling, float comes from logic only.
+- Leveling uses a constant limit per resource and the activity's calendar. Resource calendars, curves and time-varying limits are not used yet.
 - Costs and baselines are not yet supported.
 - XER files created from scratch in V6 have not yet been tested for import into P6. Files that came from P6 keep all their original tables.
 

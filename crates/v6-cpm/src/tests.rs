@@ -331,6 +331,8 @@ fn lag_calendar_choice() {
     let mut s = project();
     s.activities.extend([act(1, 1), act(2, 1)]);
     s.relationships.push(rel(1, 2, RelType::FinishToStart, 5));
+    // Predecessor calendar by default, like P6.
+    assert_eq!(s.options.lag_calendar, LagCalendar::Predecessor);
     assert_eq!(schedule(&s).unwrap().activities[&2].start, d("2026-01-13"));
     s.options.lag_calendar = LagCalendar::TwentyFourHour;
     // Five calendar days after Tuesday is Sunday; work resumes Monday.
@@ -394,7 +396,10 @@ fn start_to_start_lag_from_early_start() {
     s.activities.extend([act(1, 3), a, act(3, 2)]);
     s.relationships
         .extend([fs(1, 2), rel(2, 3, RelType::StartToStart, 4)]);
+    // Early start is the default, like P6.
+    assert!(s.options.ss_lag_from_early_start);
     // From the actual start the lag is long gone.
+    s.options.ss_lag_from_early_start = false;
     assert_eq!(schedule(&s).unwrap().activities[&3].start, d("2026-01-05"));
     // From the early start, the successor waits for A's remaining work.
     s.options.ss_lag_from_early_start = true;
@@ -415,4 +420,30 @@ fn mandatory_start_on_a_weekend_splits_early_and_late() {
     assert_eq!(a.start, d("2026-01-12"));
     assert_eq!(a.late_start_date, d("2026-01-09"));
     assert_eq!(a.total_float, Some(-1));
+}
+
+#[test]
+fn progress_override_frees_predecessors_of_started_work() {
+    let mut s = project();
+    // A is in progress; its successor B started out of sequence.
+    let mut a = act(1, 4);
+    a.status = Status::InProgress;
+    a.actual_start = Some(d("2025-12-31"));
+    a.remaining_days = 3;
+    let mut b = act(2, 12);
+    b.status = Status::InProgress;
+    b.actual_start = Some(d("2026-01-02"));
+    b.remaining_days = 10;
+    s.activities.extend([a, b]);
+    s.relationships.push(fs(1, 2));
+    // Retained logic: B's remaining work waits for A, so A is critical.
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&2].finish, d("2026-01-21"));
+    assert_eq!(r.activities[&1].total_float, Some(0));
+    // Progress override: B carries on from the data date and doesn't hold A
+    // back, so A floats to the project finish (P6 does the same).
+    s.options.progress = ProgressLogic::ProgressOverride;
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&2].finish, d("2026-01-16"));
+    assert_eq!(r.activities[&1].total_float, Some(7));
 }

@@ -287,8 +287,9 @@ impl Default for CriticalBy {
 /// Which calendar counts the working days of a relationship lag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LagCalendar {
-    #[default]
     Successor,
+    /// P6's default for a new project.
+    #[default]
     Predecessor,
     /// Every day counts.
     TwentyFourHour,
@@ -312,8 +313,7 @@ impl LagCalendar {
     }
 }
 
-/// Scheduling options. The defaults match a new project in common
-/// scheduling tools.
+/// Scheduling options. The defaults match a new project in P6.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScheduleOptions {
     pub progress: ProgressLogic,
@@ -339,9 +339,61 @@ impl Default for ScheduleOptions {
             open_ended_critical: false,
             lag_calendar: LagCalendar::default(),
             use_expected_finish: true,
-            ss_lag_from_early_start: false,
+            ss_lag_from_early_start: true,
         }
     }
+}
+
+/// A field that orders activities during leveling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelKey {
+    EarlyStart,
+    EarlyFinish,
+    LateStart,
+    LateFinish,
+    TotalFloat,
+    ActivityId,
+}
+
+impl LevelKey {
+    pub const ALL: [Self; 6] = [
+        Self::EarlyStart,
+        Self::EarlyFinish,
+        Self::LateStart,
+        Self::LateFinish,
+        Self::TotalFloat,
+        Self::ActivityId,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EarlyStart => "Early start",
+            Self::EarlyFinish => "Early finish",
+            Self::LateStart => "Late start",
+            Self::LateFinish => "Late finish",
+            Self::TotalFloat => "Total float",
+            Self::ActivityId => "Activity ID",
+        }
+    }
+}
+
+/// Resource leveling settings, kept with the project like P6 does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelSettings {
+    /// Only delay activities within their total float; anything that would
+    /// need more is left in place (and stays over-allocated).
+    pub within_float: bool,
+    /// With `within_float`: keep at least this many working days of float.
+    pub preserve_min_float: i64,
+    /// With `within_float`: when an activity cannot fit within its float,
+    /// allow its resources this much more than their limit (percent) before
+    /// giving up.
+    pub max_overallocation_pct: f64,
+    /// Level only these resources; `None` levels every resource with a limit.
+    pub resources: Option<Vec<ResourceId>>,
+    /// Leveling priorities, most important first, each ascending (`false`) or
+    /// descending (`true`). Ties, and an empty list, fall back to late start,
+    /// total float, early start and activity ID.
+    pub priority: Vec<(LevelKey, bool)>,
 }
 
 pub type ResourceId = u64;
@@ -398,6 +450,7 @@ pub struct Schedule {
     pub resources: Vec<Resource>,
     pub assignments: Vec<Assignment>,
     pub options: ScheduleOptions,
+    pub level: LevelSettings,
 }
 
 impl Schedule {
@@ -411,6 +464,7 @@ impl Schedule {
             resources: Vec::new(),
             assignments: Vec::new(),
             options: ScheduleOptions::default(),
+            level: LevelSettings::default(),
         }
     }
 

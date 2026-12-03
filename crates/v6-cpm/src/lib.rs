@@ -118,8 +118,9 @@ pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
     run(s, None, &mut |_, _, _, start, _| start)
 }
 
-/// Ordering key for the forward pass: (late start, total float, early start, code).
-pub(crate) type Priority = (NaiveDate, i64, NaiveDate, String);
+/// Ordering key for the forward pass: numeric keys (smaller first), then the
+/// activity code.
+pub(crate) type Priority = (Vec<i64>, String);
 
 /// Decides where a remaining activity starts, given the earliest start its
 /// logic and constraints allow (a working day) and its remaining duration in
@@ -202,10 +203,7 @@ pub(crate) fn run(
         Some(k) if priority.is_some() => heap.push(Reverse(k)),
         _ if priority.is_some() => {
             // Not prioritised: goes after all prioritised work at its turn.
-            heap.push(Reverse((
-                (NaiveDate::MAX, i64::MAX, NaiveDate::MAX, String::new()),
-                i,
-            )))
+            heap.push(Reverse(((vec![i64::MAX], String::new()), i)))
         }
         _ => queue.push_back(i),
     };
@@ -584,6 +582,11 @@ pub(crate) fn run(
             late_anchor
         };
         for &(ri, q) in &succs[i] {
+            // Under progress override a started successor no longer follows
+            // logic, so it doesn't hold back its predecessors either (P6).
+            if status[q] == Status::InProgress && opts.progress != ProgressLogic::RetainedLogic {
+                continue;
+            }
             let r = &s.relationships[ri];
             let lc = lag_cal(i, q);
             let cand_finish = match r.kind {

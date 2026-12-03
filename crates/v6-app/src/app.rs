@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use v6_core::{
-    ActivityId, CriticalBy, FloatKind, LagCalendar, ProgressLogic, ResourceId, Status, WbsId,
+    ActivityId, CriticalBy, FloatKind, LagCalendar, LevelKey, ProgressLogic, ResourceId, Status,
+    WbsId,
 };
 use v6_cpm::check::{Subject, Target, Thresholds, check_schedule};
-use v6_cpm::level::LevelOptions;
 use v6_cpm::{CpmError, Warning};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -32,7 +32,6 @@ pub struct V6App {
     shot_done: Arc<AtomicBool>,
     bottom: BottomTab,
     selected_resource: Option<ResourceId>,
-    level_opts: LevelOptions,
     show_options: bool,
     show_level: bool,
     thresholds: Thresholds,
@@ -74,7 +73,6 @@ impl V6App {
             shot_done: Arc::new(AtomicBool::new(false)),
             bottom: BottomTab::Hidden,
             selected_resource: None,
-            level_opts: LevelOptions::default(),
             show_options: false,
             show_level: false,
             thresholds: Thresholds::default(),
@@ -237,7 +235,7 @@ impl V6App {
 
     fn level(&mut self, on: bool) {
         let Some(doc) = self.doc.as_mut() else { return };
-        doc.leveling = on.then_some(self.level_opts);
+        doc.levelled = on;
         doc.recalc(&self.collapsed);
         let msg = match (&doc.result, &doc.level_report) {
             (Err(e), _) => format!("Cannot schedule: {e}."),
@@ -356,7 +354,7 @@ impl V6App {
                     ui.close();
                     self.show_level = true;
                 }
-                let levelled = self.doc.as_ref().is_some_and(|d| d.leveling.is_some());
+                let levelled = self.doc.as_ref().is_some_and(|d| d.levelled);
                 if ui
                     .add_enabled(levelled, egui::Button::new("Remove leveling"))
                     .clicked()
@@ -449,7 +447,7 @@ impl V6App {
             }
             ui.separator();
             let has = self.doc.is_some();
-            let levelled = self.doc.as_ref().is_some_and(|d| d.leveling.is_some());
+            let levelled = self.doc.as_ref().is_some_and(|d| d.levelled);
             let level_btn = egui::Button::selectable(levelled, "▤ Level resources");
             if ui
                 .add_enabled(has, level_btn)
@@ -535,7 +533,7 @@ impl V6App {
                     ui.colored_label(ui.visuals().error_fg_color, e.to_string());
                 }
             }
-            if doc.leveling.is_some() {
+            if doc.levelled {
                 ui.separator();
                 ui.label(RichText::new("Levelled").strong());
             }
@@ -1097,16 +1095,22 @@ impl V6App {
     }
 
     fn level_window(&mut self, ctx: &egui::Context) {
-        if self.doc.is_none() {
-            return;
-        }
+        let Some(doc) = self.doc.as_mut() else { return };
         let mut open = self.show_level;
         let mut action = None;
+        let before = doc.schedule.level.clone();
+        let resources: Vec<(u64, String)> = doc
+            .schedule
+            .resources
+            .iter()
+            .filter(|r| r.is_levelled())
+            .map(|r| (r.id, format!("{}  {}", r.code, r.name)))
+            .collect();
         egui::Window::new("Leveling options")
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
-                let o = &mut self.level_opts;
+                let o = &mut doc.schedule.level;
                 ui.checkbox(
                     &mut o.within_float,
                     "Level resources only within activity total float",
@@ -1129,9 +1133,61 @@ impl V6App {
                         );
                     });
                 });
+
+                ui.separator();
+                let mut all = o.resources.is_none();
+                if ui.checkbox(&mut all, "Level all resources").changed() {
+                    o.resources = if all {
+                        None
+                    } else {
+                        Some(resources.iter().map(|(id, _)| *id).collect())
+                    };
+                }
+                if let Some(list) = o.resources.as_mut() {
+                    egui::ScrollArea::vertical()
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            for (id, label) in &resources {
+                                let mut on = list.contains(id);
+                                if ui.checkbox(&mut on, label).changed() {
+                                    if on {
+                                        list.push(*id);
+                                    } else {
+                                        list.retain(|x| x != id);
+                                    }
+                                }
+                            }
+                        });
+                }
+
+                ui.separator();
+                ui.label("Leveling priorities (first is most important)");
+                let mut remove = None;
+                for (n, (key, desc)) in o.priority.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt(("level_key", n))
+                            .selected_text(key.label())
+                            .show_ui(ui, |ui| {
+                                for k in LevelKey::ALL {
+                                    ui.selectable_value(key, k, k.label());
+                                }
+                            });
+                        ui.radio_value(desc, false, "Ascending");
+                        ui.radio_value(desc, true, "Descending");
+                        if ui.small_button("✕").clicked() {
+                            remove = Some(n);
+                        }
+                    });
+                }
+                if let Some(n) = remove {
+                    o.priority.remove(n);
+                }
+                if ui.button("Add priority").clicked() {
+                    o.priority.push((LevelKey::EarlyStart, false));
+                }
                 ui.label(
                     RichText::new(
-                        "Priority: late start, then total float, early start and ID. \
+                        "Ties go to late start, then total float, early start and ID. \
                          Level-of-effort, WBS-summary and started activities are never moved.",
                     )
                     .weak()
@@ -1146,9 +1202,15 @@ impl V6App {
                     }
                 });
             });
+        let changed = doc.schedule.level != before;
+        if changed {
+            doc.dirty = true;
+        }
         self.show_level = open;
         if let Some(on) = action {
             self.level(on);
+        } else if changed && doc.levelled {
+            self.level(true);
         }
     }
 

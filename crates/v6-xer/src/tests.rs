@@ -200,10 +200,10 @@ fn schedule_options_round_trip() {
     s.options.progress = ProgressLogic::ProgressOverride;
     s.options.float = FloatKind::Smallest;
     s.options.critical = CriticalBy::TotalFloat(2.0);
-    s.options.lag_calendar = LagCalendar::Predecessor;
+    s.options.lag_calendar = LagCalendar::Successor;
     s.options.open_ended_critical = true;
     s.options.use_expected_finish = false;
-    s.options.ss_lag_from_early_start = true;
+    s.options.ss_lag_from_early_start = false;
     s.activities[1].expected_finish = Some(d("2026-01-09"));
     s.activities[2].suspend = Some(d("2026-01-12"));
     s.activities[2].resume = Some(d("2026-01-19"));
@@ -245,4 +245,52 @@ fn reads_p6_style_schedule_options_and_keeps_unchanged_codes() {
         st.get(&st.rows[0], "sched_calendar_on_relationship_lag"),
         Some("rcal_24Hour")
     );
+}
+
+#[test]
+fn leveling_settings_from_p6_and_back() {
+    use v6_core::LevelKey;
+    // Field layout and codes as in a P6 export.
+    let xer = "ERMHDR\t20.12\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\n%R\t1\tP\t2026-03-02 08:00\n\
+%T\tSCHEDOPTIONS\n%F\tschedoptions_id\tproj_id\tlevel_float_thrs_cnt\tlevel_over_alloc_pct\tlevel_within_float_flag\tlevel_all_rsrc_flag\tLevelPriorityList\n%R\t8\t1\t16\t25\tN\tN\tearly_start_date,/ASC\u{7f}\u{7f}\n\
+%T\tRSRCLEVELLIST\n%F\trsrc_level_list_id\tschedoptions_id\trsrc_id\n%R\t1\t8\t7\n%R\t2\t99\t8\n\
+%T\tTASK\n%F\ttask_id\tproj_id\ttask_code\ttask_name\ttarget_drtn_hr_cnt\n%R\t10\t1\tA1\tWork\t40\n%E\n";
+    let mut x = XerFile::parse(xer.as_bytes()).unwrap();
+    let mut s = load_schedule(&x).unwrap();
+    assert_eq!(s.level.resources, Some(vec![7]));
+    assert_eq!(s.level.priority, vec![(LevelKey::EarlyStart, false)]);
+    assert_eq!(s.level.preserve_min_float, 2);
+    assert_eq!(s.level.max_overallocation_pct, 25.0);
+    assert!(!s.level.within_float);
+
+    // Unchanged settings keep the file's own text.
+    let r = v6_cpm::schedule(&s).unwrap();
+    update_xer(&mut x, &s, &r);
+    let st = x.table("SCHEDOPTIONS").unwrap();
+    assert_eq!(
+        st.get(&st.rows[0], "LevelPriorityList"),
+        Some("early_start_date,/ASC\u{7f}\u{7f}")
+    );
+
+    // Changes are written, and other projects' lists are kept.
+    s.level.resources = Some(vec![7, 8]);
+    s.level.priority = vec![(LevelKey::TotalFloat, true), (LevelKey::EarlyStart, false)];
+    update_xer(&mut x, &s, &r);
+    let back = load_schedule(&XerFile::parse(&x.to_bytes()).unwrap()).unwrap();
+    let mut res = back.level.resources.unwrap();
+    res.sort_unstable();
+    assert_eq!(res, vec![7, 8]);
+    assert_eq!(back.level.priority, s.level.priority);
+    let t = x.table("RSRCLEVELLIST").unwrap();
+    assert!(
+        t.rows
+            .iter()
+            .any(|r| t.get(r, "schedoptions_id") == Some("99"))
+    );
+
+    s.level.resources = None;
+    update_xer(&mut x, &s, &r);
+    let st = x.table("SCHEDOPTIONS").unwrap();
+    assert_eq!(st.get(&st.rows[0], "level_all_rsrc_flag"), Some("Y"));
 }
