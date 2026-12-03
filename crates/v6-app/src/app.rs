@@ -6,7 +6,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use v6_core::{ActivityId, ResourceId, Status, WbsId};
+use v6_core::{
+    ActivityId, CriticalBy, FloatKind, LagCalendar, ProgressLogic, ResourceId, Status, WbsId,
+};
+use v6_cpm::check::{Subject, Target, Thresholds, check_schedule};
 use v6_cpm::level::LevelOptions;
 use v6_cpm::{CpmError, Warning};
 
@@ -29,7 +32,10 @@ pub struct V6App {
     shot_done: Arc<AtomicBool>,
     bottom: BottomTab,
     selected_resource: Option<ResourceId>,
-    level_within_float: bool,
+    level_opts: LevelOptions,
+    show_options: bool,
+    show_level: bool,
+    thresholds: Thresholds,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +54,8 @@ pub struct Launch {
     pub screenshot: Option<PathBuf>,
     pub level: bool,
     pub resources: bool,
+    /// Open a window at start: "options", "level" or "checks".
+    pub window: Option<String>,
 }
 
 impl V6App {
@@ -66,7 +74,10 @@ impl V6App {
             shot_done: Arc::new(AtomicBool::new(false)),
             bottom: BottomTab::Hidden,
             selected_resource: None,
-            level_within_float: false,
+            level_opts: LevelOptions::default(),
+            show_options: false,
+            show_level: false,
+            thresholds: Thresholds::default(),
         };
         if let Some(p) = launch.open {
             app.open_path(&p);
@@ -83,6 +94,12 @@ impl V6App {
         }
         if launch.level {
             app.level(true);
+        }
+        match launch.window.as_deref() {
+            Some("options") => app.show_options = true,
+            Some("level") => app.show_level = true,
+            Some("checks") => app.show_checks = true,
+            _ => {}
         }
         if launch.resources {
             app.bottom = BottomTab::Resources;
@@ -220,9 +237,7 @@ impl V6App {
 
     fn level(&mut self, on: bool) {
         let Some(doc) = self.doc.as_mut() else { return };
-        doc.leveling = on.then_some(LevelOptions {
-            within_float: self.level_within_float,
-        });
+        doc.leveling = on.then_some(self.level_opts);
         doc.recalc(&self.collapsed);
         let msg = match (&doc.result, &doc.level_report) {
             (Err(e), _) => format!("Cannot schedule: {e}."),
@@ -306,6 +321,13 @@ impl V6App {
                     self.recalc();
                 }
                 if ui
+                    .add_enabled(has, egui::Button::new("Schedule options…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_options = true;
+                }
+                if ui
                     .add_enabled(has, egui::Button::new("Compare with P6 dates…"))
                     .clicked()
                 {
@@ -313,7 +335,7 @@ impl V6App {
                     self.show_compare = true;
                 }
                 if ui
-                    .add_enabled(has, egui::Button::new("Schedule checks…"))
+                    .add_enabled(has, egui::Button::new("Check schedule…"))
                     .clicked()
                 {
                     ui.close();
@@ -327,6 +349,13 @@ impl V6App {
                     ui.close();
                     self.level(true);
                 }
+                if ui
+                    .add_enabled(has, egui::Button::new("Leveling options…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_level = true;
+                }
                 let levelled = self.doc.as_ref().is_some_and(|d| d.leveling.is_some());
                 if ui
                     .add_enabled(levelled, egui::Button::new("Remove leveling"))
@@ -335,7 +364,6 @@ impl V6App {
                     ui.close();
                     self.level(false);
                 }
-                ui.checkbox(&mut self.level_within_float, "Level within float only");
                 if ui
                     .add_enabled(has, egui::Button::new("Resource usage"))
                     .clicked()
@@ -635,6 +663,17 @@ impl V6App {
                                     ));
                                     ui.end_row();
                                 }
+                                for (label, date) in [
+                                    ("Expected finish", a.expected_finish),
+                                    ("Suspended", a.suspend),
+                                    ("Resumes", a.resume),
+                                ] {
+                                    if let Some(d) = date {
+                                        ui.label(label);
+                                        ui.label(d.format("%d-%b-%Y").to_string());
+                                        ui.end_row();
+                                    }
+                                }
                             });
                     });
                     ui.separator();
@@ -800,7 +839,7 @@ impl V6App {
         let Some(doc) = &self.doc else { return };
         let mut open = self.show_checks;
         let mut jump = None;
-        egui::Window::new("Schedule checks").open(&mut open).default_size([560.0, 400.0]).show(ctx, |ui| {
+        egui::Window::new("Check schedule").open(&mut open).default_size([640.0, 520.0]).show(ctx, |ui| {
             let code = |id: ActivityId| doc.schedule.activity(id).map(|a| a.code.clone()).unwrap_or_else(|| id.to_string());
             match &doc.result {
                 Err(CpmError::Loop(ids)) => {
@@ -815,6 +854,58 @@ impl V6App {
                     });
                 }
                 Ok(r) => {
+                    let checks = check_schedule(&doc.schedule, r, self.thresholds);
+                    ui.horizontal(|ui| {
+                        ui.label("Long when over (working days):");
+                        ui.label("duration");
+                        ui.add(egui::DragValue::new(&mut self.thresholds.long_duration).range(1..=9999));
+                        ui.label("lag");
+                        ui.add(egui::DragValue::new(&mut self.thresholds.long_lag).range(1..=9999));
+                        ui.label("float");
+                        ui.add(egui::DragValue::new(&mut self.thresholds.large_float).range(1..=9999));
+                    });
+                    egui::Grid::new("check_grid").striped(true).num_columns(5).spacing([14.0, 4.0]).show(ui, |ui| {
+                        ui.strong("Check");
+                        ui.strong("Failing");
+                        ui.strong("Share");
+                        ui.strong("Target");
+                        ui.strong("");
+                        ui.end_row();
+                        for c in &checks {
+                            ui.label(c.name).on_hover_text(&c.description);
+                            let unit = match c.subject {
+                                Subject::Activities => "activities",
+                                Subject::Relationships => "links",
+                            };
+                            ui.label(format!("{} of {} {unit}", c.failed_count(), c.checked));
+                            let share = match c.target {
+                                Target::AtLeast(_) => 100.0 - c.percent(),
+                                Target::AtMost(_) => c.percent(),
+                            };
+                            ui.label(format!("{share:.1}%"));
+                            ui.label(match c.target {
+                                Target::AtMost(t) => format!("≤ {t:.0}%"),
+                                Target::AtLeast(t) => format!("≥ {t:.0}% finish-to-start"),
+                            });
+                            if c.passed() {
+                                ui.colored_label(egui::Color32::from_rgb(60, 160, 90), "Pass");
+                            } else {
+                                ui.menu_button(RichText::new("Fail").color(ui.visuals().error_fg_color), |ui| {
+                                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                                        for &id in c.failing.iter().take(500) {
+                                            let name = doc.schedule.activity(id).map(|a| a.name.as_str()).unwrap_or("");
+                                            if ui.button(format!("{}  {name}", code(id))).clicked() {
+                                                jump = Some(id);
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.separator();
                     let count = |f: fn(&Warning) -> bool| r.warnings.iter().filter(|w| f(w)).count();
                     ui.label(format!(
                         "Open starts: {}   Open finishes: {}   Negative float: {}   Other: {}",
@@ -850,6 +941,214 @@ impl V6App {
         self.show_checks = open;
         if jump.is_some() {
             self.selected = jump;
+        }
+    }
+
+    fn options_window(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let mut open = self.show_options;
+        let mut changed = false;
+        egui::Window::new("Schedule options")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let o = &mut doc.schedule.options;
+                egui::Grid::new("sched_opts")
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Progressed activities use");
+                        egui::ComboBox::from_id_salt("progress")
+                            .selected_text(o.progress.label())
+                            .show_ui(ui, |ui| {
+                                for k in ProgressLogic::ALL {
+                                    changed |=
+                                        ui.selectable_value(&mut o.progress, k, k.label()).changed();
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Critical activities");
+                        let mut longest = o.critical == CriticalBy::LongestPath;
+                        let mut limit = match o.critical {
+                            CriticalBy::TotalFloat(l) => l,
+                            CriticalBy::LongestPath => 0.0,
+                        };
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut longest, false, "Total float ≤").changed();
+                            changed |= ui
+                                .add_enabled(
+                                    !longest,
+                                    egui::DragValue::new(&mut limit)
+                                        .speed(0.5)
+                                        .range(-999.0..=999.0)
+                                        .suffix(" d"),
+                                )
+                                .changed();
+                            changed |= ui.radio_value(&mut longest, true, "Longest path").changed();
+                        });
+                        o.critical = if longest {
+                            CriticalBy::LongestPath
+                        } else {
+                            CriticalBy::TotalFloat(limit)
+                        };
+                        ui.end_row();
+
+                        ui.label("Total float is");
+                        egui::ComboBox::from_id_salt("float")
+                            .selected_text(o.float.label())
+                            .show_ui(ui, |ui| {
+                                for k in FloatKind::ALL {
+                                    changed |= ui.selectable_value(&mut o.float, k, k.label()).changed();
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Calendar for lags");
+                        egui::ComboBox::from_id_salt("lagcal")
+                            .selected_text(o.lag_calendar.label())
+                            .show_ui(ui, |ui| {
+                                for k in LagCalendar::ALL {
+                                    changed |= ui
+                                        .selectable_value(&mut o.lag_calendar, k, k.label())
+                                        .changed();
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Start-to-start lag from");
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .radio_value(&mut o.ss_lag_from_early_start, false, "Actual start")
+                                .changed();
+                            changed |= ui
+                                .radio_value(&mut o.ss_lag_from_early_start, true, "Early start")
+                                .changed();
+                        });
+                        ui.end_row();
+
+                        ui.label("Must finish by");
+                        ui.horizontal(|ui| {
+                            let p = &mut doc.schedule.project;
+                            let mut on = p.must_finish_by.is_some();
+                            if ui.checkbox(&mut on, "").changed() {
+                                p.must_finish_by =
+                                    on.then_some(p.must_finish_by.unwrap_or(p.data_date));
+                                changed = true;
+                            }
+                            if let Some(d) = p.must_finish_by.as_mut() {
+                                let id = ui.make_persistent_id("mfb_text");
+                                let mut text = ui
+                                    .data_mut(|m| m.get_temp::<String>(id))
+                                    .unwrap_or_else(|| d.format("%Y-%m-%d").to_string());
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut text)
+                                        .desired_width(90.0)
+                                        .hint_text("YYYY-MM-DD"),
+                                );
+                                if r.changed() {
+                                    if let Ok(nd) =
+                                        chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                                    {
+                                        *d = nd;
+                                        changed = true;
+                                    }
+                                    ui.data_mut(|m| m.insert_temp(id, text));
+                                } else if !r.has_focus() {
+                                    ui.data_mut(|m| m.remove::<String>(id));
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("off: late dates come from the calculated finish")
+                                        .weak(),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                    });
+                let o = &mut doc.schedule.options;
+                ui.add_space(4.0);
+                changed |= ui
+                    .checkbox(&mut o.open_ended_critical, "Make open-ended activities critical")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut o.use_expected_finish, "Use expected finish dates")
+                    .changed();
+                ui.add_space(6.0);
+                if ui.button("Defaults").clicked() {
+                    *o = Default::default();
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(
+                        "Saved with the project. Files from P6 open with the options they were exported with.",
+                    )
+                    .weak()
+                    .small(),
+                );
+            });
+        self.show_options = open;
+        if changed {
+            if let Some(doc) = self.doc.as_mut() {
+                doc.dirty = true;
+            }
+            self.recalc();
+        }
+    }
+
+    fn level_window(&mut self, ctx: &egui::Context) {
+        if self.doc.is_none() {
+            return;
+        }
+        let mut open = self.show_level;
+        let mut action = None;
+        egui::Window::new("Leveling options")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let o = &mut self.level_opts;
+                ui.checkbox(
+                    &mut o.within_float,
+                    "Level resources only within activity total float",
+                );
+                ui.add_enabled_ui(o.within_float, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Preserve minimum float");
+                        ui.add(
+                            egui::DragValue::new(&mut o.preserve_min_float)
+                                .range(0..=999)
+                                .suffix(" d"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Max percent to over-allocate");
+                        ui.add(
+                            egui::DragValue::new(&mut o.max_overallocation_pct)
+                                .range(0.0..=500.0)
+                                .suffix(" %"),
+                        );
+                    });
+                });
+                ui.label(
+                    RichText::new(
+                        "Priority: late start, then total float, early start and ID. \
+                         Level-of-effort, WBS-summary and started activities are never moved.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Level").clicked() {
+                        action = Some(true);
+                    }
+                    if ui.button("Remove leveling").clicked() {
+                        action = Some(false);
+                    }
+                });
+            });
+        self.show_level = open;
+        if let Some(on) = action {
+            self.level(on);
         }
     }
 
@@ -1011,6 +1310,8 @@ impl eframe::App for V6App {
         });
         self.compare_window(&ctx);
         self.checks_window(&ctx);
+        self.options_window(&ctx);
+        self.level_window(&ctx);
         self.screenshot_step(&ctx);
     }
 }

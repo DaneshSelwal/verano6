@@ -11,15 +11,40 @@ V6 is built clean-room, from publicly documented methods and formats only: CPM s
 | Crate | What it does |
 |---|---|
 | `crates/v6-core` | Data model (project, WBS, activities, relationships, constraints, resources, assignments) and working-day calendars |
-| `crates/v6-cpm` | Scheduling engine: forward/backward pass, FS/SS/FF/SF with lags, constraints, progress against the data date, total/free float, critical path, loop detection; resource usage and leveling; comparison against reference dates |
+| `crates/v6-cpm` | Scheduling engine: forward/backward pass, FS/SS/FF/SF with lags, constraints, progress against the data date, total/free float, critical path, loop detection; level-of-effort and WBS-summary activities; resource usage and leveling; schedule health checks; comparison against reference dates |
 | `crates/v6-xer` | XER reader/writer. Keeps every table it reads; saving changes only the fields V6 calculates or edits |
 | `crates/v6-app` | The desktop app (`egui`/`eframe`, GPU rendered): WBS-grouped activity table, Gantt chart, details panel, P6 comparison, schedule checks |
+
+## Scheduling options
+
+V6 follows the scheduling behaviour that Oracle describes in its public P6 Professional documentation. Only the documented behaviour was used: no text or code was copied. **Schedule → Schedule options** sets:
+
+- **Progressed activities:** retained logic (remaining work waits for its predecessors) or progress override (it carries on from the data date). Actual dates is treated like progress override for now.
+- **Critical activities:** total float at or below a limit, or the longest path (activities finishing at the project finish and every activity that drives them).
+- **Total float:** start float, finish float, or the smaller of the two.
+- **Lag calendar:** the successor's, the predecessor's, a 24-hour calendar (every day), or the project default.
+- **Start-to-start lag:** counted from the predecessor's actual start, or from its early start minus the lag already used.
+- **Must finish by:** late dates are calculated back from this date.
+- **Open-ended activities critical:** an activity with no successor gets no float beyond its own finish.
+- **Expected finish dates:** work finishes on its expected finish date.
+
+Files from P6 open with the options stored in the export (the PROJECT and SCHEDOPTIONS tables). Saving writes back only the options you changed.
+
+V6 also schedules these the way P6 describes them:
+
+- **Level of effort:** spans from the work linked to its start to the work linked to its finish. It never drives other activities.
+- **WBS summary:** spans the activities in its WBS element and below. Its own relationships are ignored.
+- **As late as possible:** uses up the activity's free float.
+- **Mandatory constraints on non-working days:** the early date moves forward and the late date moves back.
+- **Suspend and resume dates:** the gap counts as non-working time.
+
+**Schedule → Check schedule** runs the usual health checks, each against a target percentage. The checks cover missing logic, hard and soft constraints, long durations, lags and float, the share of finish-to-start links, positive and negative lags, invalid progress dates, work with no resource, and negative float. Click **Fail** to jump to the activities.
 
 ## Resources and leveling
 
 Resources (labour, equipment, material) and assignments are read from P6's RSRC, RSRCRATE and TASKRSRC tables. Units mean how many work at once, P6's quantity per hour (1 = one full-time person).
 
-**Level resources** uses a serial schedule-generation method. Activities are placed in priority order (late start, then total float, then early start), each at the earliest day where every resource stays within its limit. Started work and mandatory constraints are never moved. **Level within float only** leaves an activity in place, and reports it, when fixing it would delay the project. The **Resource usage** panel shows a daily histogram on the Gantt timeline, with overloaded days in red.
+**Level resources** uses a serial schedule-generation method. Activities are placed in priority order (late start, then total float, then early start), each at the earliest day where every resource stays within its limit. Started work and mandatory constraints are never moved. **Leveling options** can limit delays to an activity's total float. They can also keep a minimum amount of float, and let resources go over their limit by a set percentage before an activity is reported as unresolved. Level-of-effort and WBS-summary activities are never moved. The **Resource usage** panel shows a daily histogram on the Gantt timeline, with overloaded days in red.
 
 ![Leveling](docs/leveling.png)
 
@@ -34,7 +59,7 @@ cargo run --release -p v6-app      # start the app
 ./scripts/bundle-macos.sh          # build dist/Verano 6.app
 ```
 
-Command-line options: `v6 [file.xer] [--demo] [--select ACTIVITY_ID] [--screenshot out.png]`, and `v6 --write-sample out.xer` writes the demo project.
+Command-line options: `v6 [file.xer] [--demo] [--select ACTIVITY_ID] [--level] [--resources] [--window options|level|checks] [--screenshot out.png]`, and `v6 --write-sample out.xer` writes the demo project.
 
 ## Checking against P6
 
@@ -55,8 +80,10 @@ Because REA was never needed to build V6, it has since been removed from the wor
 ## Current limits (v1)
 
 - Scheduling works in whole working days; P6 works in hours. Durations are converted using the calendar's hours per day.
-- Level-of-effort and WBS-summary activities are scheduled like ordinary tasks.
-- As-late-as-possible constraints are ignored.
+- "Actual dates" progress logic is scheduled like progress override.
+- Multiple float paths, driving/non-driving resources, resource-dependent activities on resource calendars and external (cross-project) links are not supported yet.
+- Leveling priorities are fixed (late start, total float, early start, ID); P6 lets you choose them.
+- Schedule check targets are V6 defaults. The baseline checks (late activities, BEI) need baselines, which V6 doesn't support yet.
 - Leveling uses a constant limit per resource and the activity's calendar. Resource calendars, curves and time-varying limits are not used yet. After leveling, float comes from logic only.
 - Costs and baselines are not yet supported.
 - XER files created from scratch in V6 have not yet been tested for import into P6. Files that came from P6 keep all their original tables.

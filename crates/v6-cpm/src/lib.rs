@@ -1,13 +1,17 @@
 //! Critical path method (CPM) scheduler for Verano 6.
 //!
 //! Standard textbook CPM: a forward pass for early dates, a backward pass for
-//! late dates, total float = late finish − early finish, free float = the
-//! slack before the earliest successor is affected. Supports FS/SS/FF/SF
-//! relationships with positive or negative lags, per-activity calendars,
-//! constraints, and progress (actual dates, remaining duration) against a
-//! data date. Instants follow the convention in `v6_core`: start-of-day, with
+//! late dates, total float (start, finish or smallest float), free float =
+//! the slack before the earliest successor is affected. Supports FS/SS/FF/SF
+//! relationships with positive or negative lags counted on a chosen calendar,
+//! per-activity calendars, primary and secondary constraints (including as
+//! late as possible), level-of-effort and WBS-summary activities, expected
+//! finish dates, suspend/resume, and progress (actual dates, remaining
+//! duration) against a data date with retained logic or progress override.
+//! Critical activities are found by a total float limit or the longest path. Instants follow the convention in `v6_core`: start-of-day, with
 //! exclusive finishes.
 
+pub mod check;
 pub mod compare;
 pub mod level;
 
@@ -16,7 +20,8 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use v6_core::calendar::{next, prev};
 use v6_core::{
-    Activity, ActivityId, ActivityKind, Calendar, ConstraintKind, RelType, Schedule, Status,
+    Activity, ActivityId, ActivityKind, Calendar, ConstraintKind, CriticalBy, FloatKind,
+    LagCalendar, ProgressLogic, RelType, Schedule, Status,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,12 +130,17 @@ pub(crate) type Placer<'a> =
 
 /// The CPM passes. With `priority`, the forward pass visits ready activities
 /// in priority order (a serial schedule-generation scheme for leveling).
+///
+/// Level-of-effort and WBS-summary activities are left out of the logic
+/// network: they are fitted around the other activities after each pass, so
+/// they never drive anything and leveling never moves them.
 pub(crate) fn run(
     s: &Schedule,
     priority: Option<&HashMap<ActivityId, Priority>>,
     place: &mut Placer<'_>,
 ) -> Result<ScheduleResult, CpmError> {
     let n = s.activities.len();
+    let opts = s.options;
     let index: HashMap<ActivityId, usize> = s
         .activities
         .iter()
@@ -138,13 +148,36 @@ pub(crate) fn run(
         .map(|(i, a)| (a.id, i))
         .collect();
     let mut warnings = Vec::new();
+    let is_loe: Vec<bool> = s
+        .activities
+        .iter()
+        .map(|a| a.kind == ActivityKind::LevelOfEffort)
+        .collect();
+    let is_wbs: Vec<bool> = s
+        .activities
+        .iter()
+        .map(|a| a.kind == ActivityKind::WbsSummary)
+        .collect();
+    let summary = |i: usize| is_loe[i] || is_wbs[i];
 
-    // Adjacency: (relationship index, other activity index).
+    // Logic network: (relationship index, other activity index).
+    // Links touching a level of effort are kept apart; links to a WBS
+    // summary are ignored.
     let mut preds: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
     let mut succs: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut loe_links: Vec<(usize, usize, usize)> = Vec::new(); // (ri, pred, succ)
     for (ri, r) in s.relationships.iter().enumerate() {
         match (index.get(&r.predecessor), index.get(&r.successor)) {
             (Some(&p), Some(&q)) => {
+                if is_wbs[p] || is_wbs[q] {
+                    continue;
+                }
+                if is_loe[p] || is_loe[q] {
+                    if !(is_loe[p] && is_loe[q]) {
+                        loe_links.push((ri, p, q));
+                    }
+                    continue;
+                }
                 preds[q].push((ri, p));
                 succs[p].push((ri, q));
             }
@@ -205,18 +238,40 @@ pub(crate) fn run(
     }
 
     let cals: Vec<&Calendar> = s.activities.iter().map(|a| s.calendar_for(a)).collect();
+    let project_cal = s.default_calendar();
+    let every_day = Calendar {
+        id: u64::MAX,
+        name: "24 hour".into(),
+        work_week: [true; 7],
+        hours_per_day: 24.0,
+        exceptions: Default::default(),
+    };
+    let lag_cal = |p: usize, q: usize| -> &Calendar {
+        match opts.lag_calendar {
+            LagCalendar::Successor => cals[q],
+            LagCalendar::Predecessor => cals[p],
+            LagCalendar::TwentyFourHour => &every_day,
+            LagCalendar::ProjectDefault => project_cal,
+        }
+    };
     let data_date = s.project.data_date;
+    let status: Vec<Status> = s.activities.iter().map(|a| a.status).collect();
 
     // ---------- Forward pass ----------
     let mut es = vec![data_date; n];
     let mut ef = vec![data_date; n];
+    // Start of the remaining work (the data date or later for started work).
+    let mut rs = vec![data_date; n];
+    // Remaining duration in working days, as finally scheduled.
+    let mut dur = vec![0i64; n];
     for &i in &order {
         let a = &s.activities[i];
         let cal = cals[i];
-        let dur = match a.status {
+        let base_dur = match a.status {
             Status::InProgress => a.remaining_days.max(0),
             _ => a.duration_days.max(0),
         };
+        dur[i] = base_dur;
 
         if a.status == Status::Completed {
             let start = a.actual_start.or(a.actual_finish).unwrap_or(data_date);
@@ -226,24 +281,39 @@ pub(crate) fn run(
                 Some(f) => next(f),
                 None => cal.add_work_days(start, a.duration_days.max(0)),
             };
+            rs[i] = ef[i];
+            dur[i] = 0;
             continue;
+        }
+        if summary(i) {
+            continue; // Fitted in after the pass.
         }
 
         // Earliest start allowed by logic.
         let mut start = data_date;
         for &(ri, p) in &preds[i] {
             let r = &s.relationships[ri];
+            let lc = lag_cal(p, i);
+            let (anchor_start, ss_lag) = if opts.ss_lag_from_early_start
+                && status[p] == Status::InProgress
+                && r.lag_days > 0
+            {
+                let begun = s.activities[p].actual_start.unwrap_or(data_date);
+                let used = lc.work_days_between(begun, data_date).max(0);
+                (rs[p], (r.lag_days - used).max(0))
+            } else {
+                (es[p], r.lag_days)
+            };
             let cand_start = match r.kind {
-                RelType::FinishToStart => cal.add_work_days(ef[p], r.lag_days),
-                RelType::StartToStart => cal.add_work_days(es[p], r.lag_days),
+                RelType::FinishToStart => lc.add_work_days(ef[p], r.lag_days),
+                RelType::StartToStart => lc.add_work_days(anchor_start, ss_lag),
                 RelType::FinishToFinish | RelType::StartToFinish => {
-                    let anchor = if r.kind == RelType::FinishToFinish {
-                        ef[p]
+                    let finish = if r.kind == RelType::FinishToFinish {
+                        lc.add_work_days(ef[p], r.lag_days)
                     } else {
-                        es[p]
+                        lc.add_work_days(anchor_start, ss_lag)
                     };
-                    let finish = snap_finish_forward(cal, cal.add_work_days(anchor, r.lag_days));
-                    cal.add_work_days(finish, -dur)
+                    cal.add_work_days(snap_finish_forward(cal, finish), -base_dur)
                 }
             };
             start = start.max(cand_start);
@@ -252,23 +322,17 @@ pub(crate) fn run(
         // Forward-pass constraints.
         let mut mandatory = None;
         for c in &a.constraints {
-            let Some(date) = c.date else {
-                if c.kind == ConstraintKind::AsLateAsPossible {
-                    warnings.push(Warning::Unsupported(
-                        a.id,
-                        "as-late-as-possible constraint is ignored",
-                    ));
-                }
-                continue;
-            };
+            let Some(date) = c.date else { continue };
             match c.kind {
                 ConstraintKind::StartOnOrAfter | ConstraintKind::StartOn => start = start.max(date),
                 ConstraintKind::FinishOnOrAfter | ConstraintKind::FinishOn => {
-                    start = start.max(cal.add_work_days(next(date), -dur))
+                    start = start.max(cal.add_work_days(next(date), -base_dur))
                 }
-                ConstraintKind::MandatoryStart => mandatory = Some(date),
+                // On non-working time the early date moves to the next work.
+                ConstraintKind::MandatoryStart => mandatory = Some(cal.snap_start(date)),
                 ConstraintKind::MandatoryFinish => {
-                    mandatory = Some(cal.add_work_days(next(date), -dur))
+                    mandatory =
+                        Some(cal.add_work_days(snap_finish_forward(cal, next(date)), -base_dur))
                 }
                 _ => {}
             }
@@ -276,14 +340,45 @@ pub(crate) fn run(
         if let Some(m) = mandatory {
             start = m;
         }
+        let expected = a
+            .expected_finish
+            .filter(|_| opts.use_expected_finish && !a.kind.is_milestone())
+            .map(|f| snap_finish_forward(cal, next(f)));
 
         if a.status == Status::InProgress {
             es[i] = a.actual_start.unwrap_or(data_date);
-            let resume = place(i, a, cal, cal.snap_start(start.max(data_date)), dur);
-            ef[i] = cal.add_work_days(resume, dur);
-            if dur == 0 {
-                ef[i] = snap_finish_forward(cal, resume);
+            let mut from = match opts.progress {
+                ProgressLogic::RetainedLogic => start.max(data_date),
+                ProgressLogic::ProgressOverride | ProgressLogic::ActualDates => data_date,
+            };
+            // Suspended now: nothing happens until the resume date.
+            if let (Some(sus), Some(res)) = (a.suspend, a.resume)
+                && sus <= data_date
+                && res > data_date
+            {
+                from = from.max(res);
             }
+            let resume = place(i, a, cal, cal.snap_start(from), base_dur);
+            rs[i] = resume;
+            ef[i] = if base_dur == 0 {
+                snap_finish_forward(cal, resume)
+            } else {
+                cal.add_work_days(resume, base_dur)
+            };
+            // A suspension still to come splits the remaining work.
+            if let (Some(sus), Some(res)) = (a.suspend, a.resume)
+                && sus > resume
+                && res > sus
+            {
+                let before = cal.work_days_between(resume, sus);
+                if base_dur > before {
+                    ef[i] = cal.add_work_days(cal.snap_start(res), base_dur - before);
+                }
+            }
+            if let Some(x) = expected {
+                ef[i] = x.max(resume);
+            }
+            dur[i] = cal.work_days_between(resume, ef[i]).max(0);
         } else {
             match a.kind {
                 ActivityKind::FinishMilestone => {
@@ -291,96 +386,248 @@ pub(crate) fn run(
                     ef[i] = es[i];
                 }
                 _ => {
-                    es[i] = place(i, a, cal, cal.snap_start(start), dur);
-                    ef[i] = if dur == 0 {
+                    es[i] = place(i, a, cal, cal.snap_start(start), base_dur);
+                    ef[i] = if base_dur == 0 {
                         es[i]
                     } else {
-                        cal.add_work_days(es[i], dur)
+                        cal.add_work_days(es[i], base_dur)
                     };
+                    if let Some(x) = expected {
+                        ef[i] = x.max(es[i]);
+                        dur[i] = cal.work_days_between(es[i], ef[i]).max(0);
+                    }
                 }
             }
-        }
-        if matches!(
-            a.kind,
-            ActivityKind::LevelOfEffort | ActivityKind::WbsSummary
-        ) {
-            warnings.push(Warning::Unsupported(
-                a.id,
-                "scheduled as an ordinary task in this version",
-            ));
+            rs[i] = es[i];
         }
     }
 
-    let project_finish = (0..n).map(|i| ef[i]).max().unwrap_or(data_date);
+    let project_finish = (0..n)
+        .filter(|&i| !summary(i))
+        .map(|i| ef[i])
+        .max()
+        .unwrap_or(data_date);
+
+    // Gap (working days of the successor's calendar) between where a
+    // relationship lets the successor go and where it is.
+    let gap_of = |ri: usize, p: usize, q: usize, es: &[NaiveDate], ef: &[NaiveDate]| -> i64 {
+        let r = &s.relationships[ri];
+        let lc = lag_cal(p, q);
+        let scal = cals[q];
+        let (from, to) = match r.kind {
+            RelType::FinishToStart => (lc.add_work_days(ef[p], r.lag_days), es[q]),
+            RelType::StartToStart => (lc.add_work_days(es[p], r.lag_days), es[q]),
+            RelType::FinishToFinish => (lc.add_work_days(ef[p], r.lag_days), ef[q]),
+            RelType::StartToFinish => (lc.add_work_days(es[p], r.lag_days), ef[q]),
+        };
+        scal.work_days_between(from, to)
+    };
+
+    // As late as possible: use up free float, latest successors first.
+    for &i in order.iter().rev() {
+        let a = &s.activities[i];
+        if a.status != Status::NotStarted
+            || summary(i)
+            || !a
+                .constraints
+                .iter()
+                .any(|c| c.kind == ConstraintKind::AsLateAsPossible)
+        {
+            continue;
+        }
+        let cal = cals[i];
+        let room = succs[i]
+            .iter()
+            .map(|&(ri, q)| gap_of(ri, i, q, &es, &ef))
+            .min()
+            .unwrap_or_else(|| cal.work_days_between(ef[i], project_finish));
+        if room > 0 {
+            es[i] = cal.add_work_days(es[i], room);
+            es[i] = cal.snap_start(es[i]);
+            ef[i] = if dur[i] == 0 {
+                if a.kind == ActivityKind::FinishMilestone {
+                    snap_finish_forward(cal, es[i])
+                } else {
+                    es[i]
+                }
+            } else {
+                cal.add_work_days(es[i], dur[i])
+            };
+            rs[i] = es[i];
+        }
+    }
+
+    // Level of effort: from the earliest date linked to its start to the
+    // latest date linked to its finish.
+    let loe_span = |i: usize, st: &[NaiveDate], fi: &[NaiveDate]| {
+        let mut starts = Vec::new();
+        let mut finishes = Vec::new();
+        for &(ri, p, q) in &loe_links {
+            let r = &s.relationships[ri];
+            if q == i {
+                let lc = lag_cal(p, q);
+                match r.kind {
+                    RelType::FinishToStart => starts.push(lc.add_work_days(fi[p], r.lag_days)),
+                    RelType::StartToStart => starts.push(lc.add_work_days(st[p], r.lag_days)),
+                    RelType::FinishToFinish => finishes.push(lc.add_work_days(fi[p], r.lag_days)),
+                    RelType::StartToFinish => finishes.push(lc.add_work_days(st[p], r.lag_days)),
+                }
+            } else if p == i {
+                let lc = lag_cal(p, q);
+                match r.kind {
+                    RelType::StartToStart => starts.push(lc.add_work_days(st[q], -r.lag_days)),
+                    RelType::StartToFinish => starts.push(lc.add_work_days(fi[q], -r.lag_days)),
+                    RelType::FinishToStart => finishes.push(lc.add_work_days(st[q], -r.lag_days)),
+                    RelType::FinishToFinish => finishes.push(lc.add_work_days(fi[q], -r.lag_days)),
+                }
+            }
+        }
+        (starts.into_iter().min(), finishes.into_iter().max())
+    };
+    // Activities below each WBS element (including the element itself).
+    let wbs_parent: HashMap<u64, Option<u64>> = s.wbs.iter().map(|w| (w.id, w.parent)).collect();
+    let under = |member: Option<u64>, top: Option<u64>| -> bool {
+        let (Some(mut w), Some(top)) = (member, top) else {
+            return false;
+        };
+        for _ in 0..64 {
+            if w == top {
+                return true;
+            }
+            match wbs_parent.get(&w).copied().flatten() {
+                Some(p) => w = p,
+                None => return false,
+            }
+        }
+        false
+    };
+    let wbs_members: Vec<Vec<usize>> = (0..n)
+        .map(|i| {
+            if !is_wbs[i] {
+                return Vec::new();
+            }
+            (0..n)
+                .filter(|&j| {
+                    j != i && !is_wbs[j] && under(s.activities[j].wbs, s.activities[i].wbs)
+                })
+                .collect()
+        })
+        .collect();
+
+    let fit_summaries = |es: &mut [NaiveDate], ef: &mut [NaiveDate], late: bool| {
+        for i in (0..n).filter(|&i| is_loe[i]) {
+            if status[i] == Status::Completed {
+                continue;
+            }
+            let cal = cals[i];
+            let (st, fi) = loe_span(i, es, ef);
+            let mut start = st.or(fi).unwrap_or(data_date);
+            let mut finish = fi.unwrap_or(start);
+            if status[i] == Status::InProgress {
+                if !late {
+                    start = s.activities[i].actual_start.unwrap_or(data_date);
+                }
+                finish = finish.max(cal.snap_start(data_date));
+            } else {
+                start = cal.snap_start(start.max(data_date));
+            }
+            finish = if late {
+                cal.snap_finish(finish)
+            } else {
+                snap_finish_forward(cal, finish)
+            };
+            es[i] = start;
+            ef[i] = finish.max(start);
+        }
+        for i in (0..n).filter(|&i| is_wbs[i]) {
+            if status[i] == Status::Completed {
+                continue;
+            }
+            let m = &wbs_members[i];
+            es[i] = m.iter().map(|&j| es[j]).min().unwrap_or(data_date);
+            ef[i] = m.iter().map(|&j| ef[j]).max().unwrap_or(es[i]).max(es[i]);
+        }
+    };
+    fit_summaries(&mut es, &mut ef, false);
+    for i in (0..n).filter(|&i| summary(i) && status[i] != Status::Completed) {
+        dur[i] = cals[i].work_days_between(es[i], ef[i]).max(0);
+        rs[i] = if status[i] == Status::InProgress {
+            cals[i].snap_start(data_date)
+        } else {
+            es[i]
+        };
+    }
 
     // ---------- Backward pass ----------
-    let mut ls = vec![project_finish; n];
-    let mut lf = vec![project_finish; n];
+    let late_anchor = s.project.must_finish_by.map(next).unwrap_or(project_finish);
+    let mut ls = vec![late_anchor; n];
+    let mut lf = vec![late_anchor; n];
+    // Late start of the remaining work (before clamping to the actual start).
+    let mut rls = vec![late_anchor; n];
     for &i in order.iter().rev() {
         let a = &s.activities[i];
         let cal = cals[i];
         if a.status == Status::Completed {
             ls[i] = es[i];
             lf[i] = ef[i];
+            rls[i] = ef[i];
             continue;
         }
-        let dur = match a.status {
-            Status::InProgress => a.remaining_days.max(0),
-            _ => a.duration_days.max(0),
-        };
+        if summary(i) {
+            continue;
+        }
+        let d = dur[i];
 
-        let mut finish = project_finish;
+        let mut finish = if succs[i].is_empty() && opts.open_ended_critical {
+            ef[i]
+        } else {
+            late_anchor
+        };
         for &(ri, q) in &succs[i] {
             let r = &s.relationships[ri];
-            let scal = cals[q];
+            let lc = lag_cal(i, q);
             let cand_finish = match r.kind {
-                RelType::FinishToStart => scal.add_work_days(ls[q], -r.lag_days),
-                RelType::FinishToFinish => scal.add_work_days(lf[q], -r.lag_days),
+                RelType::FinishToStart => lc.add_work_days(ls[q], -r.lag_days),
+                RelType::FinishToFinish => lc.add_work_days(lf[q], -r.lag_days),
                 RelType::StartToStart | RelType::StartToFinish => {
                     let anchor = if r.kind == RelType::StartToStart {
-                        ls[q]
+                        rls[q].max(ls[q])
                     } else {
                         lf[q]
                     };
-                    let latest_start =
-                        snap_start_back(cal, scal.add_work_days(anchor, -r.lag_days));
-                    if dur == 0 {
+                    let latest_start = snap_start_back(cal, lc.add_work_days(anchor, -r.lag_days));
+                    if d == 0 {
                         latest_start
                     } else {
-                        cal.add_work_days(latest_start, dur)
+                        cal.add_work_days(latest_start, d)
                     }
                 }
             };
             finish = finish.min(cand_finish);
         }
 
-        let mut mandatory = None;
+        let mut mand_start = None;
+        let mut mand_finish = None;
         for c in &a.constraints {
             let Some(date) = c.date else { continue };
             match c.kind {
                 ConstraintKind::StartOnOrBefore | ConstraintKind::StartOn => {
-                    finish = finish.min(if dur == 0 {
+                    finish = finish.min(if d == 0 {
                         date
                     } else {
-                        cal.add_work_days(date, dur)
+                        cal.add_work_days(date, d)
                     })
                 }
                 ConstraintKind::FinishOnOrBefore | ConstraintKind::FinishOn => {
                     finish = finish.min(next(date))
                 }
-                ConstraintKind::MandatoryStart => {
-                    mandatory = Some(if dur == 0 {
-                        date
-                    } else {
-                        cal.add_work_days(date, dur)
-                    })
+                // On non-working time the late date moves back to work.
+                ConstraintKind::MandatoryStart => mand_start = Some(snap_start_back(cal, date)),
+                ConstraintKind::MandatoryFinish => {
+                    mand_finish = Some(next(snap_start_back(cal, date)))
                 }
-                ConstraintKind::MandatoryFinish => mandatory = Some(next(date)),
                 _ => {}
             }
-        }
-        if let Some(m) = mandatory {
-            finish = m;
         }
 
         match a.kind {
@@ -389,77 +636,142 @@ pub(crate) fn run(
                 lf[i] = ls[i];
             }
             _ => {
-                lf[i] = if dur == 0 {
+                lf[i] = if d == 0 {
                     finish
                 } else {
                     cal.snap_finish(finish)
                 };
-                ls[i] = if dur == 0 {
+                ls[i] = if d == 0 {
                     lf[i]
                 } else {
-                    cal.add_work_days(lf[i], -dur)
+                    cal.add_work_days(lf[i], -d)
                 };
             }
         }
+        if let Some(m) = mand_start {
+            ls[i] = m;
+            lf[i] = if d == 0 { m } else { cal.add_work_days(m, d) };
+        }
+        if let Some(m) = mand_finish {
+            lf[i] = m;
+            ls[i] = if d == 0 { m } else { cal.add_work_days(m, -d) };
+        }
+        rls[i] = ls[i];
         if a.status == Status::InProgress {
             // The actual start stays; late start refers to the remaining work.
+            ls[i] = ls[i].max(es[i]);
+        }
+    }
+    fit_summaries(&mut ls, &mut lf, true);
+    for i in (0..n).filter(|&i| summary(i) && status[i] != Status::Completed) {
+        rls[i] = ls[i];
+        if status[i] == Status::InProgress {
             ls[i] = ls[i].max(es[i]);
         }
     }
 
     // ---------- Float, display dates, relationship gaps ----------
     let mut relationship_gaps = vec![None; s.relationships.len()];
-    for (ri, r) in s.relationships.iter().enumerate() {
-        let (Some(&p), Some(&q)) = (index.get(&r.predecessor), index.get(&r.successor)) else {
-            continue;
-        };
-        let scal = cals[q];
-        let gap = match r.kind {
-            RelType::FinishToStart => {
-                scal.work_days_between(scal.add_work_days(ef[p], r.lag_days), es[q])
-            }
-            RelType::StartToStart => {
-                scal.work_days_between(scal.add_work_days(es[p], r.lag_days), es[q])
-            }
-            RelType::FinishToFinish => {
-                scal.work_days_between(scal.add_work_days(ef[p], r.lag_days), ef[q])
-            }
-            RelType::StartToFinish => {
-                scal.work_days_between(scal.add_work_days(es[p], r.lag_days), ef[q])
-            }
-        };
-        // Completed or in-progress successors started on actuals, not logic.
-        relationship_gaps[ri] = Some(if s.activities[q].status == Status::NotStarted {
+    let mut gap_at = |ri: usize, p: usize, q: usize| {
+        let gap = gap_of(ri, p, q, &es, &ef);
+        // Started successors began on actuals, not logic.
+        relationship_gaps[ri] = Some(if status[q] == Status::NotStarted && !summary(q) {
             gap
         } else {
             gap.max(0)
         });
+    };
+    for (i, out) in succs.iter().enumerate() {
+        for &(ri, q) in out {
+            gap_at(ri, i, q);
+        }
     }
+    for &(ri, p, q) in &loe_links {
+        gap_at(ri, p, q);
+    }
+
+    let mut total_floats: Vec<Option<i64>> = vec![None; n];
+    for i in 0..n {
+        let a = &s.activities[i];
+        if a.status == Status::Completed {
+            continue;
+        }
+        let cal = cals[i];
+        let start_float = cal.work_days_between(rs[i], rls[i]);
+        let finish_float = cal.work_days_between(ef[i], lf[i]);
+        total_floats[i] = Some(match a.kind {
+            ActivityKind::StartMilestone => start_float,
+            ActivityKind::FinishMilestone => finish_float,
+            _ => match opts.float {
+                FloatKind::Start => start_float,
+                FloatKind::Finish => finish_float,
+                FloatKind::Smallest => start_float.min(finish_float),
+            },
+        });
+    }
+
+    let critical: Vec<bool> = match opts.critical {
+        // Float is counted in each activity's own working days.
+        CriticalBy::TotalFloat(limit) => total_floats
+            .iter()
+            .map(|tf| tf.is_some_and(|t| t as f64 <= limit + 1e-9))
+            .collect(),
+        CriticalBy::LongestPath => {
+            // Finish at the project finish, then follow driving links back.
+            let mut on = vec![false; n];
+            let mut stack: Vec<usize> = (0..n)
+                .filter(|&i| !summary(i) && ef[i] == project_finish)
+                .collect();
+            while let Some(i) = stack.pop() {
+                if on[i] {
+                    continue;
+                }
+                on[i] = true;
+                for &(ri, p) in &preds[i] {
+                    if relationship_gaps[ri] == Some(0) {
+                        stack.push(p);
+                    }
+                }
+            }
+            (0..n)
+                .map(|i| on[i] && status[i] != Status::Completed)
+                .collect()
+        }
+    };
 
     let mut activities = HashMap::with_capacity(n);
     for i in 0..n {
         let a = &s.activities[i];
         let cal = cals[i];
         let completed = a.status == Status::Completed;
-        let total_float = (!completed).then(|| match a.kind {
-            ActivityKind::StartMilestone => cal.work_days_between(es[i], ls[i]),
-            _ => cal.work_days_between(ef[i], lf[i]),
-        });
+        let total_float = total_floats[i];
         let free_float = (!completed).then(|| {
-            succs[i]
+            let mut out: Vec<i64> = succs[i]
                 .iter()
                 .filter_map(|&(ri, _)| relationship_gaps[ri])
+                .collect();
+            if is_loe[i] {
+                out.extend(
+                    loe_links
+                        .iter()
+                        .filter(|l| l.1 == i)
+                        .filter_map(|l| relationship_gaps[l.0]),
+                );
+            }
+            out.into_iter()
                 .min()
-                .unwrap_or_else(|| cal.work_days_between(ef[i], project_finish))
+                .unwrap_or_else(|| cal.work_days_between(ef[i], late_anchor))
         });
         if let Some(tf) = total_float.filter(|&tf| tf < 0) {
             warnings.push(Warning::NegativeFloat(a.id, tf));
         }
-        if !completed && preds[i].is_empty() && a.kind != ActivityKind::StartMilestone {
-            warnings.push(Warning::OpenStart(a.id));
-        }
-        if !completed && succs[i].is_empty() && a.kind != ActivityKind::FinishMilestone {
-            warnings.push(Warning::OpenFinish(a.id));
+        if !completed && !summary(i) {
+            if preds[i].is_empty() && a.kind != ActivityKind::StartMilestone {
+                warnings.push(Warning::OpenStart(a.id));
+            }
+            if succs[i].is_empty() && a.kind != ActivityKind::FinishMilestone {
+                warnings.push(Warning::OpenFinish(a.id));
+            }
         }
 
         let inclusive_finish = |t: NaiveDate| cal.last_work_day(t);
@@ -500,21 +812,16 @@ pub(crate) fn run(
                 late_finish_date,
                 total_float,
                 free_float,
-                critical: total_float.is_some_and(|tf| tf <= 0),
+                critical: critical[i],
             },
         );
     }
 
-    let finish_cal = s
-        .calendars
-        .first()
-        .cloned()
-        .unwrap_or_else(|| Calendar::standard(0));
     Ok(ScheduleResult {
         activities,
         relationship_gaps,
         project_finish,
-        project_finish_date: finish_cal.last_work_day(project_finish),
+        project_finish_date: project_cal.last_work_day(project_finish),
         warnings,
     })
 }

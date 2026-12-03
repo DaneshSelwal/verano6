@@ -13,6 +13,7 @@ fn project() -> Schedule {
         name: "Test".into(),
         data_date: d("2026-01-05"),
         default_calendar: None,
+        must_finish_by: None,
     })
 }
 
@@ -212,4 +213,206 @@ fn comparison_flags_differences() {
     assert_eq!(c.matched, 0);
     assert_eq!(c.mismatches.len(), 1);
     assert_eq!(c.mismatches[0].field, compare::Field::EarlyFinish);
+}
+
+// ---------- Schedule options and summary activities ----------
+
+fn act(id: u64, dur: i64) -> Activity {
+    Activity::new(id, format!("A{id}"), format!("Activity {id}"), dur)
+}
+
+#[test]
+fn level_of_effort_spans_its_links_and_drives_nothing() {
+    let mut s = project();
+    s.activities.extend([act(1, 3), act(2, 4)]);
+    let mut loe = act(3, 1);
+    loe.kind = ActivityKind::LevelOfEffort;
+    s.activities.push(loe);
+    s.relationships.extend([
+        fs(1, 2),
+        rel(1, 3, RelType::StartToStart, 0),
+        rel(3, 2, RelType::FinishToFinish, 0),
+    ]);
+    let r = schedule(&s).unwrap();
+    let l = &r.activities[&3];
+    assert_eq!((l.start, l.finish), (d("2026-01-05"), d("2026-01-13")));
+    // B is untouched by the LOE link and the project still ends with B.
+    assert_eq!(r.activities[&2].start, d("2026-01-08"));
+    assert_eq!(r.project_finish_date, d("2026-01-13"));
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| matches!(w, Warning::Unsupported(..)))
+    );
+}
+
+#[test]
+fn wbs_summary_spans_its_wbs_and_ignores_its_links() {
+    use v6_core::Wbs;
+    let mut s = project();
+    for (id, parent) in [(10, None), (11, Some(10))] {
+        s.wbs.push(Wbs {
+            id,
+            parent,
+            code: format!("W{id}"),
+            name: format!("W{id}"),
+            seq: 0,
+        });
+    }
+    let mut a = act(1, 3);
+    a.wbs = Some(11);
+    let mut b = act(2, 4);
+    b.wbs = Some(10);
+    let mut w = act(3, 1);
+    w.kind = ActivityKind::WbsSummary;
+    w.wbs = Some(10);
+    s.activities.extend([a, b, w]);
+    s.relationships
+        .extend([fs(1, 2), rel(1, 3, RelType::FinishToStart, 20)]);
+    let r = schedule(&s).unwrap();
+    let w = &r.activities[&3];
+    assert_eq!((w.start, w.finish), (d("2026-01-05"), d("2026-01-13")));
+    assert_eq!(r.relationship_gaps[1], None);
+}
+
+#[test]
+fn as_late_as_possible_uses_free_float() {
+    let mut s = project();
+    let mut b = act(2, 2);
+    b.constraints.push(Constraint {
+        kind: ConstraintKind::AsLateAsPossible,
+        date: None,
+    });
+    s.activities.extend([act(1, 3), b, act(3, 1)]);
+    s.relationships.extend([fs(1, 3), fs(2, 3)]);
+    let r = schedule(&s).unwrap();
+    let b = &r.activities[&2];
+    assert_eq!((b.start, b.finish), (d("2026-01-06"), d("2026-01-07")));
+    assert_eq!(b.free_float, Some(0));
+    assert_eq!(r.activities[&3].start, d("2026-01-08"));
+}
+
+#[test]
+fn critical_by_float_limit_longest_path_and_must_finish_by() {
+    let mut s = project();
+    s.activities.extend([act(1, 10), act(2, 3), act(3, 1)]);
+    s.relationships.extend([fs(1, 3), fs(2, 3)]);
+    s.options.critical = CriticalBy::TotalFloat(7.0);
+    assert!(schedule(&s).unwrap().activities[&2].critical);
+    s.options.critical = CriticalBy::TotalFloat(6.0);
+    assert!(!schedule(&s).unwrap().activities[&2].critical);
+
+    // A later must-finish-by date gives the whole network float…
+    s.options.critical = CriticalBy::default();
+    s.project.must_finish_by = Some(d("2026-01-30"));
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&1].total_float, Some(9));
+    assert!(r.activities.values().all(|a| !a.critical));
+    // …but the longest path is still the longest path.
+    s.options.critical = CriticalBy::LongestPath;
+    let r = schedule(&s).unwrap();
+    assert!(r.activities[&1].critical && r.activities[&3].critical);
+    assert!(!r.activities[&2].critical);
+}
+
+#[test]
+fn open_ended_activities_can_be_made_critical() {
+    let mut s = project();
+    s.activities.extend([act(1, 10), act(2, 3)]);
+    assert_eq!(schedule(&s).unwrap().activities[&2].total_float, Some(7));
+    s.options.open_ended_critical = true;
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&2].total_float, Some(0));
+    assert!(r.activities[&2].critical);
+}
+
+#[test]
+fn lag_calendar_choice() {
+    let mut s = project();
+    s.activities.extend([act(1, 1), act(2, 1)]);
+    s.relationships.push(rel(1, 2, RelType::FinishToStart, 5));
+    assert_eq!(schedule(&s).unwrap().activities[&2].start, d("2026-01-13"));
+    s.options.lag_calendar = LagCalendar::TwentyFourHour;
+    // Five calendar days after Tuesday is Sunday; work resumes Monday.
+    assert_eq!(schedule(&s).unwrap().activities[&2].start, d("2026-01-12"));
+}
+
+#[test]
+fn expected_finish_sets_the_remaining_duration() {
+    let mut s = project();
+    let mut a = act(1, 5);
+    a.expected_finish = Some(d("2026-01-06"));
+    s.activities.push(a);
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&1].finish, d("2026-01-06"));
+    s.options.use_expected_finish = false;
+    assert_eq!(schedule(&s).unwrap().activities[&1].finish, d("2026-01-09"));
+}
+
+#[test]
+fn suspended_work_waits_for_the_resume_date() {
+    let started = |sus: &str, res: &str| {
+        let mut s = project();
+        let mut a = act(1, 8);
+        a.status = Status::InProgress;
+        a.actual_start = Some(d("2025-12-29"));
+        a.remaining_days = 3;
+        a.suspend = Some(d(sus));
+        a.resume = Some(d(res));
+        s.activities.push(a);
+        schedule(&s).unwrap().activities[&1].finish
+    };
+    // Suspended now: three days from the resume date.
+    assert_eq!(started("2026-01-01", "2026-01-12"), d("2026-01-14"));
+    // Suspension to come: two days now, the last one after the break.
+    assert_eq!(started("2026-01-07", "2026-01-12"), d("2026-01-12"));
+}
+
+#[test]
+fn retained_logic_versus_progress_override() {
+    let mut s = project();
+    let mut b = act(2, 4);
+    b.status = Status::InProgress;
+    b.actual_start = Some(d("2025-12-31"));
+    b.remaining_days = 2;
+    s.activities.extend([act(1, 5), b]);
+    s.relationships.push(fs(1, 2));
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&2].finish, d("2026-01-13"));
+    s.options.progress = ProgressLogic::ProgressOverride;
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&2].finish, d("2026-01-06"));
+}
+
+#[test]
+fn start_to_start_lag_from_early_start() {
+    let mut s = project();
+    let mut a = act(2, 10);
+    a.status = Status::InProgress;
+    a.actual_start = Some(d("2025-12-29"));
+    a.remaining_days = 5;
+    s.activities.extend([act(1, 3), a, act(3, 2)]);
+    s.relationships
+        .extend([fs(1, 2), rel(2, 3, RelType::StartToStart, 4)]);
+    // From the actual start the lag is long gone.
+    assert_eq!(schedule(&s).unwrap().activities[&3].start, d("2026-01-05"));
+    // From the early start, the successor waits for A's remaining work.
+    s.options.ss_lag_from_early_start = true;
+    assert_eq!(schedule(&s).unwrap().activities[&3].start, d("2026-01-08"));
+}
+
+#[test]
+fn mandatory_start_on_a_weekend_splits_early_and_late() {
+    let mut s = project();
+    let mut a = act(1, 2);
+    a.constraints.push(Constraint {
+        kind: ConstraintKind::MandatoryStart,
+        date: Some(d("2026-01-10")),
+    });
+    s.activities.push(a);
+    let r = schedule(&s).unwrap();
+    let a = &r.activities[&1];
+    assert_eq!(a.start, d("2026-01-12"));
+    assert_eq!(a.late_start_date, d("2026-01-09"));
+    assert_eq!(a.total_float, Some(-1));
 }

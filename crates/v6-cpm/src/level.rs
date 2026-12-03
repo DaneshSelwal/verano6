@@ -24,11 +24,17 @@ const EPS: f64 = 1e-9;
 /// Give up searching for a slot after this many days and report the activity.
 const MAX_SHIFT_DAYS: usize = 3650;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LevelOptions {
     /// Only delay activities within their total float; anything that would
     /// need more is left in place (and stays over-allocated).
     pub within_float: bool,
+    /// With `within_float`: keep at least this many working days of float.
+    pub preserve_min_float: i64,
+    /// With `within_float`: when an activity cannot fit within its float,
+    /// allow its resources this much more than their limit (percent) before
+    /// giving up.
+    pub max_overallocation_pct: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,14 +165,15 @@ pub fn level(s: &Schedule, opts: LevelOptions) -> Result<(ScheduleResult, LevelR
                 if dur <= 0 || a.kind.is_milestone() {
                     return start;
                 }
-                let fits = |used: &Usage, t: NaiveDate| {
+                let fits_with = |used: &Usage, t: NaiveDate, factor: f64| {
                     work_days(cal, t, dur).iter().all(|d| {
                         dem.iter().all(|&(r, u, lim)| {
                             used.get(&r).and_then(|m| m.get(d)).copied().unwrap_or(0.0) + u
-                                <= lim + EPS
+                                <= lim * factor + EPS
                         })
                     })
                 };
+                let fits = |used: &Usage, t: NaiveDate| fits_with(used, t, 1.0);
                 let fixed = a.status != Status::NotStarted
                     || a.constraints.iter().any(|c| {
                         matches!(
@@ -183,20 +190,43 @@ pub fn level(s: &Schedule, opts: LevelOptions) -> Result<(ScheduleResult, LevelR
                     }
                 } else {
                     let latest = if opts.within_float {
-                        base.activities.get(&a.id).map(|r| r.late_start)
+                        base.activities.get(&a.id).map(|r| {
+                            cal.add_work_days(r.late_start, -opts.preserve_min_float.max(0))
+                        })
                     } else {
                         None
                     };
-                    let mut tries = 0;
-                    while !fits(&used, t) {
-                        t = cal.snap_start(next(t));
-                        tries += 1;
-                        if tries > MAX_SHIFT_DAYS || latest.is_some_and(|l| t > l) {
-                            t = start;
-                            unresolved.push(a.id);
-                            break;
+                    // Earliest slot from `start` that fits with `factor`
+                    // times the limits, no later than `latest`.
+                    let search = |used: &Usage, factor: f64| {
+                        let mut t = start;
+                        for _ in 0..=MAX_SHIFT_DAYS {
+                            // The float limit caps the delay; staying put is
+                            // always allowed.
+                            if t > start && latest.is_some_and(|l| t > l) {
+                                return None;
+                            }
+                            if fits_with(used, t, factor) {
+                                return Some(t);
+                            }
+                            t = cal.snap_start(next(t));
                         }
-                    }
+                        None
+                    };
+                    let extra = 1.0 + opts.max_overallocation_pct.max(0.0) / 100.0;
+                    t = match search(&used, 1.0) {
+                        Some(t) => t,
+                        None => match (latest.is_some() && extra > 1.0)
+                            .then(|| search(&used, extra))
+                            .flatten()
+                        {
+                            Some(t) => t,
+                            None => {
+                                unresolved.push(a.id);
+                                start
+                            }
+                        },
+                    };
                 }
                 for d in work_days(cal, t, dur) {
                     for &(r, u, _) in dem {
@@ -252,6 +282,7 @@ mod tests {
             name: "T".into(),
             data_date: d("2026-01-05"),
             default_calendar: None,
+            must_finish_by: None,
         });
         s.resources.push(Resource {
             id: 7,
@@ -334,12 +365,51 @@ mod tests {
         assign(&mut s, 1, 2.0);
         assign(&mut s, 2, 2.0);
         // B has 7 days float but would need 10 days of delay.
-        let (l, rep) = level(&s, LevelOptions { within_float: true }).unwrap();
+        let within = LevelOptions {
+            within_float: true,
+            ..Default::default()
+        };
+        let (l, rep) = level(&s, within).unwrap();
         assert_eq!(l.activities[&2].start, d("2026-01-05"));
         assert_eq!(rep.unresolved, vec![2]);
         // Without the limit B is pushed past A.
         let (l, rep) = level(&s, LevelOptions::default()).unwrap();
         assert_eq!(l.activities[&2].start, d("2026-01-19"));
+        assert!(rep.unresolved.is_empty());
+    }
+
+    #[test]
+    fn preserve_float_and_overallocation_allowance() {
+        let mut s = base(Some(3.0), ResourceKind::Labor);
+        s.activities.extend([
+            Activity::new(1, "A", "Long", 6),
+            Activity::new(2, "B", "Short", 3),
+            Activity::new(3, "C", "Tail", 4),
+        ]);
+        s.relationships.push(Relationship {
+            predecessor: 1,
+            successor: 3,
+            kind: RelType::FinishToStart,
+            lag_days: 0,
+        });
+        assign(&mut s, 1, 2.0);
+        assign(&mut s, 2, 2.0);
+        // B has 7 days of float and needs 6 days of delay: it fits…
+        let mut o = LevelOptions {
+            within_float: true,
+            ..Default::default()
+        };
+        let (l, _) = level(&s, o).unwrap();
+        assert_eq!(l.activities[&2].start, d("2026-01-13"));
+        // …unless 2 days of float must be kept.
+        o.preserve_min_float = 2;
+        let (l, rep) = level(&s, o).unwrap();
+        assert_eq!(l.activities[&2].start, d("2026-01-05"));
+        assert_eq!(rep.unresolved, vec![2]);
+        // Allowing 50% over the limit (4.5) lets it stay put without a report.
+        o.max_overallocation_pct = 50.0;
+        let (l, rep) = level(&s, o).unwrap();
+        assert_eq!(l.activities[&2].start, d("2026-01-05"));
         assert!(rep.unresolved.is_empty());
     }
 

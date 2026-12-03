@@ -6,8 +6,9 @@ use chrono::{NaiveDate, NaiveDateTime};
 use std::collections::HashMap;
 use v6_core::calendar::prev;
 use v6_core::{
-    Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, Project,
-    ReferenceDates, RelType, Relationship, Resource, ResourceKind, Schedule, Status, Wbs,
+    Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, CriticalBy,
+    FloatKind, LagCalendar, ProgressLogic, Project, ReferenceDates, RelType, Relationship,
+    Resource, ResourceKind, Schedule, ScheduleOptions, Status, Wbs,
 };
 use v6_cpm::ScheduleResult;
 
@@ -103,6 +104,201 @@ fn rel_code(k: RelType) -> &'static str {
     }
 }
 
+fn flag(v: Option<&str>) -> Option<bool> {
+    match v?.trim() {
+        "Y" | "y" | "1" => Some(true),
+        "N" | "n" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn yn(b: bool) -> String {
+    if b { "Y".into() } else { "N".into() }
+}
+
+// Option codes. Reading is lenient (any spelling that names the choice);
+// writing uses the codes below, and only when the value really changed.
+fn float_kind(code: &str) -> FloatKind {
+    let c = code.to_ascii_lowercase();
+    if c.contains("small") || c.contains("min") {
+        FloatKind::Smallest
+    } else if c == "ft_sf" || c.contains("start") {
+        FloatKind::Start
+    } else {
+        FloatKind::Finish
+    }
+}
+
+fn float_code(k: FloatKind) -> &'static str {
+    match k {
+        FloatKind::Start => "FT_SF",
+        FloatKind::Finish => "FT_FF",
+        FloatKind::Smallest => "FT_SmallestFloat",
+    }
+}
+
+fn lag_calendar(code: &str) -> LagCalendar {
+    let c = code.to_ascii_lowercase();
+    if c.contains("pred") {
+        LagCalendar::Predecessor
+    } else if c.contains("24") {
+        LagCalendar::TwentyFourHour
+    } else if c.contains("proj") {
+        LagCalendar::ProjectDefault
+    } else {
+        LagCalendar::Successor
+    }
+}
+
+fn lag_calendar_code(k: LagCalendar) -> &'static str {
+    match k {
+        LagCalendar::Successor => "rcal_Successor",
+        LagCalendar::Predecessor => "rcal_Predecessor",
+        LagCalendar::TwentyFourHour => "rcal_24Hour",
+        LagCalendar::ProjectDefault => "rcal_ProjDefault",
+    }
+}
+
+fn longest_path(code: &str) -> bool {
+    let c = code.to_ascii_lowercase();
+    c.contains("driv") || c.contains("long")
+}
+
+/// Schedule options from PROJECT and SCHEDOPTIONS.
+fn load_options(
+    x: &XerFile,
+    pt: &Table,
+    prow: &[String],
+    proj_id: u64,
+    hpd: f64,
+) -> ScheduleOptions {
+    let mut o = ScheduleOptions::default();
+    let threshold = num(pt.get(prow, "critical_drtn_hr_cnt")).unwrap_or(0.0) / hpd;
+    o.critical = match pt.get(prow, "critical_path_type") {
+        Some(c) if longest_path(c) => CriticalBy::LongestPath,
+        _ => CriticalBy::TotalFloat(threshold),
+    };
+    let Some(st) = x.table("SCHEDOPTIONS") else {
+        return o;
+    };
+    let Some(r) = st
+        .rows
+        .iter()
+        .find(|r| id(st.get(r, "proj_id")) == Some(proj_id))
+        .or(st.rows.first())
+    else {
+        return o;
+    };
+    o.progress = match (
+        flag(st.get(r, "sched_retained_logic")),
+        flag(st.get(r, "sched_progress_override")),
+    ) {
+        (Some(true), _) | (None, None) => ProgressLogic::RetainedLogic,
+        (_, Some(true)) => ProgressLogic::ProgressOverride,
+        _ => ProgressLogic::ActualDates,
+    };
+    if let Some(c) = st.get(r, "sched_float_type") {
+        o.float = float_kind(c);
+    }
+    if let Some(c) = st.get(r, "sched_calendar_on_relationship_lag") {
+        o.lag_calendar = lag_calendar(c);
+    }
+    if let Some(b) = flag(st.get(r, "sched_open_critical_flag")) {
+        o.open_ended_critical = b;
+    }
+    if let Some(b) = flag(st.get(r, "sched_use_expect_end_flag")) {
+        o.use_expected_finish = b;
+    }
+    if let Some(b) = flag(st.get(r, "sched_lag_early_start_flag")) {
+        o.ss_lag_from_early_start = b;
+    }
+    o
+}
+
+/// Write the schedule options back, changing only values that differ from
+/// what the file already says.
+fn store_options(x: &mut XerFile, s: &Schedule) {
+    let o = s.options;
+    let hpd = s.default_calendar().hours_per_day;
+    if let Some(pt) = x.table_mut("PROJECT") {
+        for i in 0..pt.rows.len() {
+            if id(pt.get(&pt.rows[i], "proj_id")) != Some(s.project.id) {
+                continue;
+            }
+            let was_longest = pt
+                .get(&pt.rows[i], "critical_path_type")
+                .is_some_and(longest_path);
+            match o.critical {
+                CriticalBy::LongestPath if !was_longest => {
+                    pt.set(i, "critical_path_type", "CT_DrivPath".into())
+                }
+                CriticalBy::TotalFloat(limit) => {
+                    if was_longest || pt.get(&pt.rows[i], "critical_path_type").is_none() {
+                        pt.set(i, "critical_path_type", "CT_TotFloat".into());
+                    }
+                    let old = num(pt.get(&pt.rows[i], "critical_drtn_hr_cnt")).unwrap_or(0.0);
+                    if (old / hpd - limit).abs() > 1e-6 {
+                        pt.set(i, "critical_drtn_hr_cnt", hours(limit, hpd));
+                    }
+                }
+                _ => {}
+            }
+            let old_mfb = finish_date(pt.get(&pt.rows[i], "plan_end_date"));
+            if old_mfb != s.project.must_finish_by {
+                pt.set(
+                    i,
+                    "plan_end_date",
+                    s.project.must_finish_by.map(fmt_finish).unwrap_or_default(),
+                );
+            }
+        }
+    }
+    if x.table("SCHEDOPTIONS").is_none() {
+        let mut t = Table::new("SCHEDOPTIONS", &["schedoptions_id", "proj_id"]);
+        t.rows.push(vec!["1".into(), s.project.id.to_string()]);
+        x.tables.push(t);
+    }
+    let Some(st) = x.table_mut("SCHEDOPTIONS") else {
+        return;
+    };
+    let Some(i) = st
+        .rows
+        .iter()
+        .position(|r| id(st.get(r, "proj_id")) == Some(s.project.id))
+    else {
+        return;
+    };
+    let get = |st: &Table, f: &str| st.get(&st.rows[i], f).map(str::to_owned);
+    let (retained, overridden) = match o.progress {
+        ProgressLogic::RetainedLogic => (true, false),
+        ProgressLogic::ProgressOverride => (false, true),
+        ProgressLogic::ActualDates => (false, false),
+    };
+    for (field, value) in [
+        ("sched_retained_logic", retained),
+        ("sched_progress_override", overridden),
+        ("sched_open_critical_flag", o.open_ended_critical),
+        ("sched_use_expect_end_flag", o.use_expected_finish),
+        ("sched_lag_early_start_flag", o.ss_lag_from_early_start),
+    ] {
+        if flag(get(st, field).as_deref()) != Some(value) {
+            st.set(i, field, yn(value));
+        }
+    }
+    if get(st, "sched_float_type").map(|c| float_kind(&c)) != Some(o.float) {
+        st.set(i, "sched_float_type", float_code(o.float).into());
+    }
+    if get(st, "sched_calendar_on_relationship_lag").map(|c| lag_calendar(&c))
+        != Some(o.lag_calendar)
+    {
+        st.set(
+            i,
+            "sched_calendar_on_relationship_lag",
+            lag_calendar_code(o.lag_calendar).into(),
+        );
+    }
+}
+
 /// Build a V6 schedule from an XER file. When the file holds several
 /// projects, the one with the most activities is loaded.
 pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
@@ -170,9 +366,11 @@ pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
         name: pt.get(prow, "proj_short_name").unwrap_or("Project").into(),
         data_date,
         default_calendar,
+        must_finish_by: finish_date(pt.get(prow, "plan_end_date")),
     };
     let mut s = Schedule::new(project);
     s.calendars = calendars;
+    s.options = load_options(x, pt, prow, proj_id, default_hpd);
 
     // WBS.
     if let Some(wt) = x.table("PROJWBS") {
@@ -237,6 +435,9 @@ pub fn load_schedule(x: &XerFile) -> Result<Schedule, XerError> {
         a.remaining_days = days("remain_drtn_hr_cnt").unwrap_or(a.duration_days);
         a.actual_start = start_date(tt.get(r, "act_start_date"));
         a.actual_finish = finish_date(tt.get(r, "act_end_date"));
+        a.expected_finish = finish_date(tt.get(r, "expect_end_date"));
+        a.suspend = start_date(tt.get(r, "suspend_date"));
+        a.resume = start_date(tt.get(r, "resume_date"));
         for (k, d) in [("cstr_type", "cstr_date"), ("cstr_type2", "cstr_date2")] {
             if let Some(kind) = tt.get(r, k).and_then(constraint_kind) {
                 let is_finish = matches!(
@@ -420,9 +621,10 @@ fn hours(days: f64, hpd: f64) -> String {
     }
 }
 
-/// Write V6's edits and calculated dates into the TASK table of `x`, leaving
+/// Write V6's edits, schedule options and calculated dates into `x`, leaving
 /// all other tables and fields as they were.
 pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
+    store_options(x, s);
     if let Some(pt) = x.table_mut("PROJECT") {
         for i in 0..pt.rows.len() {
             if id(pt.get(&pt.rows[i], "proj_id")) == Some(s.project.id) {
@@ -590,6 +792,9 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
             "cstr_date",
             "cstr_type2",
             "cstr_date2",
+            "expect_end_date",
+            "suspend_date",
+            "resume_date",
         ],
     );
     for a in &s.activities {
@@ -626,6 +831,9 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
             c(1).map(|c| constraint_code(c.kind).to_string())
                 .unwrap_or_default(),
             cdate(1),
+            a.expected_finish.map(fmt_finish).unwrap_or_default(),
+            a.suspend.map(fmt_start).unwrap_or_default(),
+            a.resume.map(fmt_start).unwrap_or_default(),
         ]);
     }
 
@@ -725,8 +933,9 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
         encoding: Encoding::Utf8,
         crlf: true,
     };
-    if let Some(r) = r {
-        update_xer(&mut x, s, r);
+    match r {
+        Some(r) => update_xer(&mut x, s, r),
+        None => store_options(&mut x, s),
     }
     x
 }

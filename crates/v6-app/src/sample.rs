@@ -26,6 +26,7 @@ pub fn sample_schedule() -> Schedule {
         name: "V6 Demo — Office Fit-out".into(),
         data_date: d(2026, 1, 14),
         default_calendar: Some(1),
+        must_finish_by: None,
     });
     s.calendars = vec![office, site];
 

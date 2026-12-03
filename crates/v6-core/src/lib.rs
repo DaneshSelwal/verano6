@@ -20,9 +20,11 @@ pub enum ActivityKind {
     Task,
     StartMilestone,
     FinishMilestone,
-    /// Level of effort. v1 schedules it like an ordinary task.
+    /// Level of effort: spans from the activities linked to its start to
+    /// the activities linked to its finish. It never drives other work.
     LevelOfEffort,
-    /// WBS summary activity. v1 schedules it like an ordinary task.
+    /// WBS summary: spans the earliest start to the latest finish of the
+    /// activities in its WBS element and below. Its own links are ignored.
     WbsSummary,
     ResourceDependent,
 }
@@ -144,6 +146,13 @@ pub struct Activity {
     /// Inclusive actual finish date.
     pub actual_finish: Option<NaiveDate>,
     pub constraints: Vec<Constraint>,
+    /// Inclusive date the remaining work is expected to finish (used when
+    /// [`ScheduleOptions::use_expected_finish`] is on).
+    pub expected_finish: Option<NaiveDate>,
+    /// Progress is suspended from the start of this day …
+    pub suspend: Option<NaiveDate>,
+    /// … and resumes at the start of this day.
+    pub resume: Option<NaiveDate>,
     pub reference: Option<ReferenceDates>,
 }
 
@@ -167,6 +176,9 @@ impl Activity {
             actual_start: None,
             actual_finish: None,
             constraints: Vec::new(),
+            expected_finish: None,
+            suspend: None,
+            resume: None,
             reference: None,
         }
     }
@@ -198,6 +210,138 @@ pub struct Project {
     /// Data date (status date): nothing remaining can start before it.
     pub data_date: NaiveDate,
     pub default_calendar: Option<CalendarId>,
+    /// "Must finish by": when set, late dates are calculated back from this
+    /// inclusive date instead of the calculated project finish.
+    pub must_finish_by: Option<NaiveDate>,
+}
+
+/// How the remaining work of an activity that started out of sequence is
+/// scheduled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProgressLogic {
+    /// Remaining work waits until its predecessors allow it.
+    #[default]
+    RetainedLogic,
+    /// Logic to a started activity is ignored; its remaining work goes on
+    /// from the data date.
+    ProgressOverride,
+    /// Both passes use the actual dates; remaining work goes on from the
+    /// data date.
+    ActualDates,
+}
+
+impl ProgressLogic {
+    pub const ALL: [Self; 3] = [
+        Self::RetainedLogic,
+        Self::ProgressOverride,
+        Self::ActualDates,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RetainedLogic => "Retained logic",
+            Self::ProgressOverride => "Progress override",
+            Self::ActualDates => "Actual dates",
+        }
+    }
+}
+
+/// How total float is calculated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FloatKind {
+    /// Late start − early start.
+    Start,
+    /// Late finish − early finish.
+    #[default]
+    Finish,
+    /// The smaller of start float and finish float.
+    Smallest,
+}
+
+impl FloatKind {
+    pub const ALL: [Self; 3] = [Self::Start, Self::Finish, Self::Smallest];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start float",
+            Self::Finish => "Finish float",
+            Self::Smallest => "Smallest of start and finish float",
+        }
+    }
+}
+
+/// How critical activities are identified.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CriticalBy {
+    /// Total float less than or equal to this many working days.
+    TotalFloat(f64),
+    /// Activities on the longest path: those finishing at the project finish
+    /// and every activity that drives them.
+    LongestPath,
+}
+
+impl Default for CriticalBy {
+    fn default() -> Self {
+        Self::TotalFloat(0.0)
+    }
+}
+
+/// Which calendar counts the working days of a relationship lag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LagCalendar {
+    #[default]
+    Successor,
+    Predecessor,
+    /// Every day counts.
+    TwentyFourHour,
+    ProjectDefault,
+}
+
+impl LagCalendar {
+    pub const ALL: [Self; 4] = [
+        Self::Successor,
+        Self::Predecessor,
+        Self::TwentyFourHour,
+        Self::ProjectDefault,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Successor => "Successor activity calendar",
+            Self::Predecessor => "Predecessor activity calendar",
+            Self::TwentyFourHour => "24-hour calendar (every day)",
+            Self::ProjectDefault => "Project default calendar",
+        }
+    }
+}
+
+/// Scheduling options. The defaults match a new project in common
+/// scheduling tools.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScheduleOptions {
+    pub progress: ProgressLogic,
+    pub float: FloatKind,
+    pub critical: CriticalBy,
+    /// Activities with no successor get no float beyond their own finish.
+    pub open_ended_critical: bool,
+    pub lag_calendar: LagCalendar,
+    /// Finish in-progress and unstarted work on its expected finish date.
+    pub use_expected_finish: bool,
+    /// For a start-to-start link from an activity that started out of
+    /// sequence, count the lag from its remaining early start (less the lag
+    /// already used up) instead of its actual start.
+    pub ss_lag_from_early_start: bool,
+}
+
+impl Default for ScheduleOptions {
+    fn default() -> Self {
+        Self {
+            progress: ProgressLogic::default(),
+            float: FloatKind::default(),
+            critical: CriticalBy::default(),
+            open_ended_critical: false,
+            lag_calendar: LagCalendar::default(),
+            use_expected_finish: true,
+            ss_lag_from_early_start: false,
+        }
+    }
 }
 
 pub type ResourceId = u64;
@@ -253,6 +397,7 @@ pub struct Schedule {
     pub relationships: Vec<Relationship>,
     pub resources: Vec<Resource>,
     pub assignments: Vec<Assignment>,
+    pub options: ScheduleOptions,
 }
 
 impl Schedule {
@@ -265,6 +410,7 @@ impl Schedule {
             relationships: Vec::new(),
             resources: Vec::new(),
             assignments: Vec::new(),
+            options: ScheduleOptions::default(),
         }
     }
 
@@ -280,6 +426,16 @@ impl Schedule {
             |id: Option<CalendarId>| id.and_then(|id| self.calendars.iter().find(|c| c.id == id));
         find(activity.calendar)
             .or_else(|| find(self.project.default_calendar))
+            .or_else(|| self.calendars.first())
+            .unwrap_or_else(|| STANDARD.get_or_init(|| Calendar::standard(0)))
+    }
+
+    /// The project's default calendar (see [`Schedule::calendar_for`]).
+    pub fn default_calendar(&self) -> &Calendar {
+        static STANDARD: std::sync::OnceLock<Calendar> = std::sync::OnceLock::new();
+        self.project
+            .default_calendar
+            .and_then(|id| self.calendars.iter().find(|c| c.id == id))
             .or_else(|| self.calendars.first())
             .unwrap_or_else(|| STANDARD.get_or_init(|| Calendar::standard(0)))
     }

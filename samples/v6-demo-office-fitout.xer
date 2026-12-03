@@ -1,11 +1,11 @@
-ERMHDR	19.12	2026-12-02	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
+ERMHDR	19.12	2026-12-03	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %T	CALENDAR
 %F	clndr_id	default_flag	clndr_name	proj_id	base_clndr_id	last_chng_date	clndr_type	day_hr_cnt	week_hr_cnt	month_hr_cnt	year_hr_cnt	rsrc_private	clndr_data
-%R	1	Y	Office 5-day			2026-12-02 00:00	CA_Base	8	40	173.33333333333334	2080	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()()) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) (0||1(d|46085)()) ))))
-%R	2	N	Site 6-day			2026-12-02 00:00	CA_Base	8	48	208	2496	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) ))))
+%R	1	Y	Office 5-day			2026-12-03 00:00	CA_Base	8	40	173.33333333333334	2080	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()()) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) (0||1(d|46085)()) ))))
+%R	2	N	Site 6-day			2026-12-03 00:00	CA_Base	8	48	208	2496	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) ))))
 %T	PROJECT
-%F	proj_id	proj_short_name	clndr_id	plan_start_date	last_recalc_date	scd_end_date
-%R	1	V6-DEMO	1	2026-01-14 08:00	2026-01-14 08:00	2026-03-31 17:00
+%F	proj_id	proj_short_name	clndr_id	plan_start_date	last_recalc_date	scd_end_date	critical_path_type
+%R	1	V6-DEMO	1	2026-01-14 08:00	2026-01-14 08:00	2026-03-31 17:00	CT_TotFloat
 %T	PROJWBS
 %F	wbs_id	proj_id	seq_num	proj_node_flag	wbs_short_name	wbs_name	parent_wbs_id
 %R	1	1	0	Y	DEMO	V6 Demo — Office Fit-out	
@@ -31,29 +31,29 @@ ERMHDR	19.12	2026-12-02	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %R	4	104	4	2026-01-14 08:00
 %R	5	105	2	2026-01-14 08:00
 %T	TASK
-%F	task_id	proj_id	wbs_id	clndr_id	status_code	task_code	task_name	task_type	target_drtn_hr_cnt	remain_drtn_hr_cnt	act_start_date	act_end_date	cstr_type	cstr_date	cstr_type2	cstr_date2	driving_path_flag	early_start_date	early_end_date	late_start_date	late_end_date	total_float_hr_cnt	free_float_hr_cnt
-%R	1	1	10	1	TK_Complete	M1000	Notice to proceed	TT_Mile	0	0	2026-01-05 08:00	2026-01-05 17:00					N
-%R	2	1	10	1	TK_Complete	D1000	Detailed design	TT_Task	40	40	2026-01-05 08:00	2026-01-09 17:00					N
-%R	3	1	10	1	TK_Active	D1010	Authority approvals	TT_Task	64	48	2026-01-12 08:00						Y	2026-01-12 08:00	2026-01-21 17:00	2026-01-14 08:00	2026-01-21 17:00	0	0
-%R	4	1	11	1	TK_NotStart	P1000	Order long-lead HVAC units	TT_Task	120	120							N	2026-01-14 08:00	2026-02-04 17:00	2026-01-19 08:00	2026-02-09 17:00	24	32
-%R	5	1	11	1	TK_NotStart	P1010	Procure partitions & ceilings	TT_Task	80	80							Y	2026-01-22 08:00	2026-02-05 17:00	2026-01-22 08:00	2026-02-05 17:00	0	0
-%R	6	1	11	1	TK_NotStart	P1020	Procure electrical fittings	TT_Task	64	64							N	2026-01-22 08:00	2026-02-03 17:00	2026-02-02 08:00	2026-02-11 17:00	48	32
-%R	7	1	12	2	TK_NotStart	S1000	Site mobilisation	TT_Task	16	16							N	2026-01-22 08:00	2026-01-23 17:00	2026-01-28 08:00	2026-01-29 17:00	32	0
-%R	8	1	12	2	TK_NotStart	S1010	Strip-out existing finishes	TT_Task	48	48							N	2026-01-24 08:00	2026-01-31 17:00	2026-01-30 08:00	2026-02-05 17:00	32	32
-%R	9	1	12	2	TK_NotStart	S1020	Partition framing	TT_Task	64	64							Y	2026-02-06 08:00	2026-02-14 17:00	2026-02-06 08:00	2026-02-14 17:00	0	0
-%R	10	1	13	2	TK_NotStart	M2000	HVAC first fix	TT_Task	80	80							Y	2026-02-10 08:00	2026-02-20 17:00	2026-02-10 08:00	2026-02-20 17:00	0	0
-%R	11	1	13	2	TK_NotStart	M2010	Electrical first fix	TT_Task	64	64							N	2026-02-09 08:00	2026-02-17 17:00	2026-02-12 08:00	2026-02-20 17:00	24	24
-%R	12	1	13	2	TK_NotStart	M2020	Plumbing first fix	TT_Task	40	40							N	2026-02-11 08:00	2026-02-16 17:00	2026-02-16 08:00	2026-02-20 17:00	32	32
-%R	13	1	12	2	TK_NotStart	S1030	Close-up boarding	TT_Task	48	48							Y	2026-02-21 08:00	2026-02-27 17:00	2026-02-21 08:00	2026-02-27 17:00	0	0
-%R	14	1	14	2	TK_NotStart	F1000	Ceiling grid & tiles	TT_Task	56	56							Y	2026-02-28 08:00	2026-03-07 17:00	2026-02-28 08:00	2026-03-07 17:00	0	0
-%R	15	1	14	2	TK_NotStart	F1010	Painting	TT_Task	64	64							Y	2026-03-04 08:00	2026-03-12 17:00	2026-03-04 08:00	2026-03-12 17:00	0	0
-%R	16	1	14	2	TK_NotStart	F1020	Flooring	TT_Task	48	48							Y	2026-03-13 08:00	2026-03-19 17:00	2026-03-13 08:00	2026-03-19 17:00	0	0
-%R	17	1	13	1	TK_NotStart	M2100	HVAC commissioning	TT_Task	32	32							N	2026-03-09 08:00	2026-03-12 17:00	2026-03-20 08:00	2026-03-25 17:00	72	72
-%R	18	1	13	1	TK_NotStart	M2110	Electrical testing	TT_Task	24	24							N	2026-03-09 08:00	2026-03-11 17:00	2026-03-23 08:00	2026-03-25 17:00	80	80
-%R	19	1	14	2	TK_NotStart	F1030	Furniture installation	TT_Task	40	40							Y	2026-03-20 08:00	2026-03-25 17:00	2026-03-20 08:00	2026-03-25 17:00	0	0
-%R	20	1	15	1	TK_NotStart	H1000	Snagging & rectification	TT_Task	32	32							Y	2026-03-26 08:00	2026-03-31 17:00	2026-03-26 08:00	2026-03-31 17:00	0	0
-%R	21	1	15	1	TK_NotStart	H1010	Handover documentation	TT_Task	24	24							Y	2026-03-27 08:00	2026-03-31 17:00	2026-03-27 08:00	2026-03-31 17:00	0	0
-%R	22	1	15	1	TK_NotStart	M9000	Practical completion	TT_FinMile	0	0			CS_MEOB	2026-04-30 17:00			Y	2026-03-31 08:00	2026-03-31 17:00	2026-03-31 08:00	2026-03-31 17:00	0	0
+%F	task_id	proj_id	wbs_id	clndr_id	status_code	task_code	task_name	task_type	target_drtn_hr_cnt	remain_drtn_hr_cnt	act_start_date	act_end_date	cstr_type	cstr_date	cstr_type2	cstr_date2	expect_end_date	suspend_date	resume_date	driving_path_flag	early_start_date	early_end_date	late_start_date	late_end_date	total_float_hr_cnt	free_float_hr_cnt
+%R	1	1	10	1	TK_Complete	M1000	Notice to proceed	TT_Mile	0	0	2026-01-05 08:00	2026-01-05 17:00								N
+%R	2	1	10	1	TK_Complete	D1000	Detailed design	TT_Task	40	40	2026-01-05 08:00	2026-01-09 17:00								N
+%R	3	1	10	1	TK_Active	D1010	Authority approvals	TT_Task	64	48	2026-01-12 08:00									Y	2026-01-12 08:00	2026-01-21 17:00	2026-01-14 08:00	2026-01-21 17:00	0	0
+%R	4	1	11	1	TK_NotStart	P1000	Order long-lead HVAC units	TT_Task	120	120										N	2026-01-14 08:00	2026-02-04 17:00	2026-01-19 08:00	2026-02-09 17:00	24	32
+%R	5	1	11	1	TK_NotStart	P1010	Procure partitions & ceilings	TT_Task	80	80										Y	2026-01-22 08:00	2026-02-05 17:00	2026-01-22 08:00	2026-02-05 17:00	0	0
+%R	6	1	11	1	TK_NotStart	P1020	Procure electrical fittings	TT_Task	64	64										N	2026-01-22 08:00	2026-02-03 17:00	2026-02-02 08:00	2026-02-11 17:00	48	32
+%R	7	1	12	2	TK_NotStart	S1000	Site mobilisation	TT_Task	16	16										N	2026-01-22 08:00	2026-01-23 17:00	2026-01-28 08:00	2026-01-29 17:00	32	0
+%R	8	1	12	2	TK_NotStart	S1010	Strip-out existing finishes	TT_Task	48	48										N	2026-01-24 08:00	2026-01-31 17:00	2026-01-30 08:00	2026-02-05 17:00	32	32
+%R	9	1	12	2	TK_NotStart	S1020	Partition framing	TT_Task	64	64										Y	2026-02-06 08:00	2026-02-14 17:00	2026-02-06 08:00	2026-02-14 17:00	0	0
+%R	10	1	13	2	TK_NotStart	M2000	HVAC first fix	TT_Task	80	80										Y	2026-02-10 08:00	2026-02-20 17:00	2026-02-10 08:00	2026-02-20 17:00	0	0
+%R	11	1	13	2	TK_NotStart	M2010	Electrical first fix	TT_Task	64	64										N	2026-02-09 08:00	2026-02-17 17:00	2026-02-12 08:00	2026-02-20 17:00	24	24
+%R	12	1	13	2	TK_NotStart	M2020	Plumbing first fix	TT_Task	40	40										N	2026-02-11 08:00	2026-02-16 17:00	2026-02-16 08:00	2026-02-20 17:00	32	32
+%R	13	1	12	2	TK_NotStart	S1030	Close-up boarding	TT_Task	48	48										Y	2026-02-21 08:00	2026-02-27 17:00	2026-02-21 08:00	2026-02-27 17:00	0	0
+%R	14	1	14	2	TK_NotStart	F1000	Ceiling grid & tiles	TT_Task	56	56										Y	2026-02-28 08:00	2026-03-07 17:00	2026-02-28 08:00	2026-03-07 17:00	0	0
+%R	15	1	14	2	TK_NotStart	F1010	Painting	TT_Task	64	64										Y	2026-03-04 08:00	2026-03-12 17:00	2026-03-04 08:00	2026-03-12 17:00	0	0
+%R	16	1	14	2	TK_NotStart	F1020	Flooring	TT_Task	48	48										Y	2026-03-13 08:00	2026-03-19 17:00	2026-03-13 08:00	2026-03-19 17:00	0	0
+%R	17	1	13	1	TK_NotStart	M2100	HVAC commissioning	TT_Task	32	32										N	2026-03-09 08:00	2026-03-12 17:00	2026-03-20 08:00	2026-03-25 17:00	72	72
+%R	18	1	13	1	TK_NotStart	M2110	Electrical testing	TT_Task	24	24										N	2026-03-09 08:00	2026-03-11 17:00	2026-03-23 08:00	2026-03-25 17:00	80	80
+%R	19	1	14	2	TK_NotStart	F1030	Furniture installation	TT_Task	40	40										Y	2026-03-20 08:00	2026-03-25 17:00	2026-03-20 08:00	2026-03-25 17:00	0	0
+%R	20	1	15	1	TK_NotStart	H1000	Snagging & rectification	TT_Task	32	32										Y	2026-03-26 08:00	2026-03-31 17:00	2026-03-26 08:00	2026-03-31 17:00	0	0
+%R	21	1	15	1	TK_NotStart	H1010	Handover documentation	TT_Task	24	24										Y	2026-03-27 08:00	2026-03-31 17:00	2026-03-27 08:00	2026-03-31 17:00	0	0
+%R	22	1	15	1	TK_NotStart	M9000	Practical completion	TT_FinMile	0	0			CS_MEOB	2026-04-30 17:00						Y	2026-03-31 08:00	2026-03-31 17:00	2026-03-31 08:00	2026-03-31 17:00	0	0
 %T	TASKPRED
 %F	task_pred_id	task_id	pred_task_id	proj_id	pred_proj_id	pred_type	lag_hr_cnt
 %R	1	2	1	1	1	PR_FS	0
@@ -108,4 +108,7 @@ ERMHDR	19.12	2026-12-02	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %R	19	20	1	102	1	1	32	32
 %R	20	20	1	104	1	1	32	32
 %R	21	7	1	101	2	2	32	32
+%T	SCHEDOPTIONS
+%F	schedoptions_id	proj_id	sched_retained_logic	sched_progress_override	sched_open_critical_flag	sched_use_expect_end_flag	sched_lag_early_start_flag	sched_float_type	sched_calendar_on_relationship_lag
+%R	1	1	Y	N	N	Y	N	FT_FF	rcal_Successor
 %E

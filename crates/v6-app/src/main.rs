@@ -24,7 +24,8 @@ fn main() -> eframe::Result {
         println!("wrote {out}");
         return Ok(());
     }
-    // v6 [file.xer] [--demo] [--select ID] [--level] [--resources] [--screenshot out.png]
+    // v6 [file.xer] [--demo] [--select ID] [--level] [--resources]
+    //    [--window options|level|checks] [--screenshot out.png]
     let mut launch = app::Launch::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -34,6 +35,7 @@ fn main() -> eframe::Result {
             "--demo" => launch.demo = true,
             "--level" => launch.level = true,
             "--resources" => launch.resources = true,
+            "--window" => launch.window = it.next().cloned(),
             _ if !a.starts_with("--") => launch.open = Some(PathBuf::from(a)),
             _ => {}
         }

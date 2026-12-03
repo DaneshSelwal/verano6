@@ -15,6 +15,7 @@ fn sample() -> Schedule {
         name: "Pilot".into(),
         data_date: d("2026-01-05"),
         default_calendar: Some(10),
+        must_finish_by: None,
     });
     s.calendars = vec![cal];
     s.wbs.push(Wbs {
@@ -189,4 +190,59 @@ fn reads_p6_style_resource_tables() {
     assert_eq!(s.assignments[0].units_per_day, 2.0);
     // No rate: 20 units over 5 days of 8 hours.
     assert!((s.assignments[1].units_per_day - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn schedule_options_round_trip() {
+    use v6_core::{CriticalBy, FloatKind, LagCalendar, ProgressLogic};
+    let mut s = sample();
+    s.project.must_finish_by = Some(d("2026-03-31"));
+    s.options.progress = ProgressLogic::ProgressOverride;
+    s.options.float = FloatKind::Smallest;
+    s.options.critical = CriticalBy::TotalFloat(2.0);
+    s.options.lag_calendar = LagCalendar::Predecessor;
+    s.options.open_ended_critical = true;
+    s.options.use_expected_finish = false;
+    s.options.ss_lag_from_early_start = true;
+    s.activities[1].expected_finish = Some(d("2026-01-09"));
+    s.activities[2].suspend = Some(d("2026-01-12"));
+    s.activities[2].resume = Some(d("2026-01-19"));
+    let back = load_schedule(&XerFile::parse(&new_xer(&s, None).to_bytes()).unwrap()).unwrap();
+    assert_eq!(back.options, s.options);
+    assert_eq!(back.project.must_finish_by, Some(d("2026-03-31")));
+    assert_eq!(
+        back.activity(2).unwrap().expected_finish,
+        Some(d("2026-01-09"))
+    );
+    assert_eq!(back.activity(3).unwrap().resume, Some(d("2026-01-19")));
+
+    s.options.critical = CriticalBy::LongestPath;
+    let back = load_schedule(&XerFile::parse(&new_xer(&s, None).to_bytes()).unwrap()).unwrap();
+    assert_eq!(back.options.critical, CriticalBy::LongestPath);
+}
+
+#[test]
+fn reads_p6_style_schedule_options_and_keeps_unchanged_codes() {
+    use v6_core::{CriticalBy, LagCalendar, ProgressLogic};
+    let xer = "ERMHDR\t19.12\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\tcritical_drtn_hr_cnt\tcritical_path_type\n%R\t1\tP\t2026-03-02 08:00\t16\tCT_TotFloat\n\
+%T\tSCHEDOPTIONS\n%F\tschedoptions_id\tproj_id\tsched_retained_logic\tsched_progress_override\tsched_calendar_on_relationship_lag\tsched_float_type\tsched_open_critical_flag\n%R\t9\t1\tN\tY\trcal_24Hour\tSomeOtherSpelling\tN\n\
+%T\tTASK\n%F\ttask_id\tproj_id\ttask_code\ttask_name\ttarget_drtn_hr_cnt\n%R\t10\t1\tA1\tWork\t40\n%E\n";
+    let mut x = XerFile::parse(xer.as_bytes()).unwrap();
+    let s = load_schedule(&x).unwrap();
+    assert_eq!(s.options.progress, ProgressLogic::ProgressOverride);
+    assert_eq!(s.options.lag_calendar, LagCalendar::TwentyFourHour);
+    assert_eq!(s.options.critical, CriticalBy::TotalFloat(2.0));
+    let r = v6_cpm::schedule(&s).unwrap();
+    update_xer(&mut x, &s, &r);
+    let st = x.table("SCHEDOPTIONS").unwrap();
+    // Untouched options keep the file's own spelling.
+    assert_eq!(
+        st.get(&st.rows[0], "sched_float_type"),
+        Some("SomeOtherSpelling")
+    );
+    assert_eq!(
+        st.get(&st.rows[0], "sched_calendar_on_relationship_lag"),
+        Some("rcal_24Hour")
+    );
 }
