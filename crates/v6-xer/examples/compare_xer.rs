@@ -40,6 +40,19 @@ fn main() {
                 continue;
             }
         };
+        // Saving without edits must keep every activity and relationship.
+        let mut y = x.clone();
+        v6_xer::update_xer(&mut y, &s, &r);
+        let rows = |f: &XerFile, t: &str| f.table(t).map(|t| t.rows.len()).unwrap_or(0);
+        let reread =
+            load_project(&XerFile::parse(&y.to_bytes()).expect("reparse"), pid).expect("reload");
+        if rows(&x, "TASK") != rows(&y, "TASK")
+            || rows(&x, "TASKPRED") != rows(&y, "TASKPRED")
+            || reread.relationships != s.relationships
+            || reread.activities.len() != s.activities.len()
+        {
+            println!("{name}: saving changed the file's activities or relationships!");
+        }
         let c = v6_cpm::compare::compare(&s, &r);
         println!(
             "{name:<20} dd {}  acts {n:>3}  compared {:>3}  matched {:>3}  mismatches {}",

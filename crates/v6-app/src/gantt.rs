@@ -32,6 +32,8 @@ pub struct GanttView {
     pub scroll_days: f32,
     pub show_links: bool,
     pub show_float: bool,
+    /// Bring this activity into view on the next frame.
+    pub scroll_to: Option<ActivityId>,
 }
 
 impl Default for GanttView {
@@ -41,6 +43,7 @@ impl Default for GanttView {
             scroll_days: 0.0,
             show_links: true,
             show_float: true,
+            scroll_to: None,
         }
     }
 }
@@ -315,379 +318,383 @@ pub fn show(
     }
 
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    egui::ScrollArea::vertical()
+    let mut area = egui::ScrollArea::vertical()
         .id_salt("v6_rows")
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_H, doc.rows.len(), |ui, range| {
-            let clip = ui.clip_rect();
-            let painter = ui.painter().clone();
-            let gclip = Rect::from_min_max(
-                pos2(gantt_x0, clip.top()),
-                pos2(full.right(), clip.bottom()),
-            );
-            let gp = painter.with_clip_rect(gclip);
+        .auto_shrink([false, false]);
+    if let Some(id) = view.scroll_to.take()
+        && let Some(&row) = doc.row_of.get(&id)
+    {
+        area = area.vertical_scroll_offset((row as f32 * ROW_H - 4.0 * ROW_H).max(0.0));
+    }
+    area.show_rows(ui, ROW_H, doc.rows.len(), |ui, range| {
+        let clip = ui.clip_rect();
+        let painter = ui.painter().clone();
+        let gclip = Rect::from_min_max(
+            pos2(gantt_x0, clip.top()),
+            pos2(full.right(), clip.bottom()),
+        );
+        let gp = painter.with_clip_rect(gclip);
 
-            // Non-working days and the data date, behind everything.
-            if let Some(cal) = main_cal.filter(|_| ppd >= 5.0) {
-                for k in 0..visible_days {
-                    let d = add_days(origin, first_day + k);
-                    if !cal.is_work_day(d) {
-                        let x = x_of(d);
-                        gp.rect_filled(
-                            Rect::from_min_max(pos2(x, clip.top()), pos2(x + ppd, clip.bottom())),
-                            0.0,
-                            pal.nonwork,
-                        );
-                    }
+        // Non-working days and the data date, behind everything.
+        if let Some(cal) = main_cal.filter(|_| ppd >= 5.0) {
+            for k in 0..visible_days {
+                let d = add_days(origin, first_day + k);
+                if !cal.is_work_day(d) {
+                    let x = x_of(d);
+                    gp.rect_filled(
+                        Rect::from_min_max(pos2(x, clip.top()), pos2(x + ppd, clip.bottom())),
+                        0.0,
+                        pal.nonwork,
+                    );
+                }
+            }
+        }
+
+        let mut origin_y = None;
+        for i in range.clone() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(full.width(), ROW_H), Sense::click());
+            origin_y.get_or_insert(rect.top() - i as f32 * ROW_H);
+            let row = &doc.rows[i];
+            let table = Rect::from_min_size(rect.min, vec2(tw, ROW_H));
+            let grect = Rect::from_min_max(pos2(gantt_x0, rect.top()), rect.max);
+
+            let is_sel = matches!(row, Row::Activity { id, .. } if Some(*id) == selected);
+            let bg = match row {
+                _ if is_sel => Some(pal.selected),
+                Row::Wbs { depth, .. } => Some(pal.wbs_bg[(*depth).min(2)]),
+                Row::Activity { .. } if i % 2 == 1 => Some(pal.stripe),
+                _ => None,
+            };
+            if let Some(bg) = bg {
+                painter.rect_filled(table, 0.0, bg);
+                if !matches!(row, Row::Activity { .. }) || is_sel {
+                    gp.rect_filled(grect, 0.0, bg.gamma_multiply(0.5));
                 }
             }
 
-            let mut origin_y = None;
-            for i in range.clone() {
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(full.width(), ROW_H), Sense::click());
-                origin_y.get_or_insert(rect.top() - i as f32 * ROW_H);
-                let row = &doc.rows[i];
-                let table = Rect::from_min_size(rect.min, vec2(tw, ROW_H));
-                let grect = Rect::from_min_max(pos2(gantt_x0, rect.top()), rect.max);
+            let mut x = rect.left();
+            let mut col = |k: usize| {
+                let r = Rect::from_min_size(pos2(x, rect.top()), vec2(COLUMNS[k].1, ROW_H));
+                x += COLUMNS[k].1;
+                r
+            };
+            let c = [col(0), col(1), col(2), col(3), col(4), col(5)];
 
-                let is_sel = matches!(row, Row::Activity { id, .. } if Some(*id) == selected);
-                let bg = match row {
-                    _ if is_sel => Some(pal.selected),
-                    Row::Wbs { depth, .. } => Some(pal.wbs_bg[(*depth).min(2)]),
-                    Row::Activity { .. } if i % 2 == 1 => Some(pal.stripe),
-                    _ => None,
-                };
-                if let Some(bg) = bg {
-                    painter.rect_filled(table, 0.0, bg);
-                    if !matches!(row, Row::Activity { .. }) || is_sel {
-                        gp.rect_filled(grect, 0.0, bg.gamma_multiply(0.5));
+            match row {
+                Row::Wbs {
+                    id,
+                    depth,
+                    label,
+                    start,
+                    finish,
+                    has_children,
+                } => {
+                    let indent = 6.0 + *depth as f32 * 14.0;
+                    let tri = Rect::from_min_size(
+                        pos2(rect.left() + indent - 4.0, rect.top()),
+                        vec2(16.0, ROW_H),
+                    );
+                    if *has_children {
+                        let open = !collapsed.contains(id);
+                        painter.text(
+                            tri.center(),
+                            Align2::CENTER_CENTER,
+                            if open { "▾" } else { "▸" },
+                            font.clone(),
+                            pal.text,
+                        );
+                    }
+                    let name_rect =
+                        Rect::from_min_max(pos2(tri.right(), rect.top()), c[2].left_bottom());
+                    let bold = FontId::proportional(13.0);
+                    cell(
+                        &painter,
+                        name_rect,
+                        label,
+                        Align2::LEFT_CENTER,
+                        &bold,
+                        pal.text,
+                    );
+                    if let Some(s) = start {
+                        cell(
+                            &painter,
+                            c[3],
+                            &fmt_date(*s),
+                            Align2::LEFT_CENTER,
+                            &font,
+                            pal.text,
+                        );
+                    }
+                    if let Some(f) = finish {
+                        cell(
+                            &painter,
+                            c[4],
+                            &fmt_date(*f),
+                            Align2::LEFT_CENTER,
+                            &font,
+                            pal.text,
+                        );
+                    }
+                    if let (Some(s), Some(f)) = (start, finish) {
+                        let x0 = x_of(*s);
+                        let x1 = x_of(add_days(*f, 1));
+                        let y = rect.center().y;
+                        let bar = Rect::from_min_max(pos2(x0, y - 3.0), pos2(x1, y + 3.0));
+                        gp.rect_filled(bar, 1.0, pal.summary);
+                        for xx in [x0, x1] {
+                            gp.add(Shape::convex_polygon(
+                                vec![
+                                    pos2(xx - 4.0, y - 3.0),
+                                    pos2(xx + 4.0, y - 3.0),
+                                    pos2(xx, y + 6.0),
+                                ],
+                                pal.summary,
+                                Stroke::NONE,
+                            ));
+                        }
+                    }
+                    let clicked_tri = resp.clicked()
+                        && resp.interact_pointer_pos().is_some_and(|p| tri.contains(p));
+                    if *has_children && (clicked_tri || resp.double_clicked()) {
+                        actions.push(Action::ToggleWbs(*id));
                     }
                 }
-
-                let mut x = rect.left();
-                let mut col = |k: usize| {
-                    let r = Rect::from_min_size(pos2(x, rect.top()), vec2(COLUMNS[k].1, ROW_H));
-                    x += COLUMNS[k].1;
-                    r
-                };
-                let c = [col(0), col(1), col(2), col(3), col(4), col(5)];
-
-                match row {
-                    Row::Wbs {
-                        id,
-                        depth,
-                        label,
-                        start,
-                        finish,
-                        has_children,
-                    } => {
-                        let indent = 6.0 + *depth as f32 * 14.0;
-                        let tri = Rect::from_min_size(
-                            pos2(rect.left() + indent - 4.0, rect.top()),
-                            vec2(16.0, ROW_H),
-                        );
-                        if *has_children {
-                            let open = !collapsed.contains(id);
-                            painter.text(
-                                tri.center(),
-                                Align2::CENTER_CENTER,
-                                if open { "▾" } else { "▸" },
-                                font.clone(),
-                                pal.text,
-                            );
-                        }
-                        let name_rect =
-                            Rect::from_min_max(pos2(tri.right(), rect.top()), c[2].left_bottom());
-                        let bold = FontId::proportional(13.0);
-                        cell(
-                            &painter,
-                            name_rect,
-                            label,
-                            Align2::LEFT_CENTER,
-                            &bold,
-                            pal.text,
-                        );
-                        if let Some(s) = start {
-                            cell(
-                                &painter,
-                                c[3],
-                                &fmt_date(*s),
-                                Align2::LEFT_CENTER,
-                                &font,
-                                pal.text,
-                            );
-                        }
-                        if let Some(f) = finish {
-                            cell(
-                                &painter,
-                                c[4],
-                                &fmt_date(*f),
-                                Align2::LEFT_CENTER,
-                                &font,
-                                pal.text,
-                            );
-                        }
-                        if let (Some(s), Some(f)) = (start, finish) {
-                            let x0 = x_of(*s);
-                            let x1 = x_of(add_days(*f, 1));
-                            let y = rect.center().y;
-                            let bar = Rect::from_min_max(pos2(x0, y - 3.0), pos2(x1, y + 3.0));
-                            gp.rect_filled(bar, 1.0, pal.summary);
-                            for xx in [x0, x1] {
-                                gp.add(Shape::convex_polygon(
-                                    vec![
-                                        pos2(xx - 4.0, y - 3.0),
-                                        pos2(xx + 4.0, y - 3.0),
-                                        pos2(xx, y + 6.0),
-                                    ],
-                                    pal.summary,
-                                    Stroke::NONE,
-                                ));
-                            }
-                        }
-                        let clicked_tri = resp.clicked()
-                            && resp.interact_pointer_pos().is_some_and(|p| tri.contains(p));
-                        if *has_children && (clicked_tri || resp.double_clicked()) {
-                            actions.push(Action::ToggleWbs(*id));
-                        }
-                    }
-                    Row::Activity { id, depth } => {
-                        let Some(a) = doc.schedule.activity(*id) else {
-                            continue;
-                        };
-                        let r = res.and_then(|r| r.activities.get(id));
-                        let indent = *depth as f32 * 14.0;
-                        cell(
-                            &painter,
-                            c[0].with_min_x(c[0].left() + indent.min(40.0)),
-                            &a.code,
-                            Align2::LEFT_CENTER,
-                            &font,
-                            pal.text,
-                        );
-                        cell(
-                            &painter,
-                            c[1],
-                            &a.name,
-                            Align2::LEFT_CENTER,
-                            &font,
-                            pal.text,
-                        );
-                        let dur = if a.status == Status::InProgress {
-                            a.remaining_days
-                        } else {
-                            a.duration_days
-                        };
-                        cell(
-                            &painter,
-                            c[2],
-                            &format!("{dur}d"),
-                            Align2::RIGHT_CENTER,
-                            &font,
-                            pal.text,
-                        );
-                        if let Some(r) = r {
-                            let started = a.status != Status::NotStarted;
-                            let s_txt = fmt_date(r.start) + if started { " A" } else { "" };
-                            let f_txt = fmt_date(r.finish)
-                                + if a.status == Status::Completed {
-                                    " A"
-                                } else {
-                                    ""
-                                };
-                            cell(&painter, c[3], &s_txt, Align2::LEFT_CENTER, &font, pal.text);
-                            cell(&painter, c[4], &f_txt, Align2::LEFT_CENTER, &font, pal.text);
-                            if let Some(tf) = r.total_float {
-                                let color = if tf < 0 { pal.critical } else { pal.text };
-                                cell(
-                                    &painter,
-                                    c[5],
-                                    &tf.to_string(),
-                                    Align2::RIGHT_CENTER,
-                                    &font,
-                                    color,
-                                );
-                            }
-
-                            // Bar.
-                            let y = rect.center().y;
-                            let color = if r.critical { pal.critical } else { pal.normal };
-                            let x0 = x_of(r.early_start);
-                            let x1 = x_of(r.early_finish);
-                            if a.kind.is_milestone() || (r.early_start == r.early_finish) {
-                                let xm = if a.kind == ActivityKind::FinishMilestone {
-                                    x1
-                                } else {
-                                    x0
-                                };
-                                let fill = if a.status == Status::Completed {
-                                    pal.actual
-                                } else {
-                                    color
-                                };
-                                gp.add(Shape::convex_polygon(
-                                    vec![
-                                        pos2(xm, y - 7.0),
-                                        pos2(xm + 7.0, y),
-                                        pos2(xm, y + 7.0),
-                                        pos2(xm - 7.0, y),
-                                    ],
-                                    fill,
-                                    Stroke::new(1.0, pal.text.gamma_multiply(0.5)),
-                                ));
+                Row::Activity { id, depth } => {
+                    let Some(a) = doc.schedule.activity(*id) else {
+                        continue;
+                    };
+                    let r = res.and_then(|r| r.activities.get(id));
+                    let indent = *depth as f32 * 14.0;
+                    cell(
+                        &painter,
+                        c[0].with_min_x(c[0].left() + indent.min(40.0)),
+                        &a.code,
+                        Align2::LEFT_CENTER,
+                        &font,
+                        pal.text,
+                    );
+                    cell(
+                        &painter,
+                        c[1],
+                        &a.name,
+                        Align2::LEFT_CENTER,
+                        &font,
+                        pal.text,
+                    );
+                    let dur = if a.status == Status::InProgress {
+                        a.remaining_days
+                    } else {
+                        a.duration_days
+                    };
+                    cell(
+                        &painter,
+                        c[2],
+                        &format!("{dur}d"),
+                        Align2::RIGHT_CENTER,
+                        &font,
+                        pal.text,
+                    );
+                    if let Some(r) = r {
+                        let started = a.status != Status::NotStarted;
+                        let s_txt = fmt_date(r.start) + if started { " A" } else { "" };
+                        let f_txt = fmt_date(r.finish)
+                            + if a.status == Status::Completed {
+                                " A"
                             } else {
-                                let bar = Rect::from_min_max(
-                                    pos2(x0, y - 6.0),
-                                    pos2(x1.max(x0 + 2.0), y + 6.0),
-                                );
-                                match a.status {
-                                    Status::Completed => {
-                                        gp.rect_filled(bar, 2.0, pal.actual);
-                                    }
-                                    Status::InProgress => {
-                                        let xd = x_of(doc.schedule.project.data_date)
-                                            .clamp(bar.left(), bar.right());
-                                        gp.rect_filled(bar, 2.0, color);
-                                        gp.rect_filled(
-                                            bar.with_max_x(xd),
-                                            CornerRadius::same(2),
-                                            pal.actual,
-                                        );
-                                    }
-                                    Status::NotStarted => {
-                                        gp.rect_filled(bar, 2.0, color);
-                                    }
+                                ""
+                            };
+                        cell(&painter, c[3], &s_txt, Align2::LEFT_CENTER, &font, pal.text);
+                        cell(&painter, c[4], &f_txt, Align2::LEFT_CENTER, &font, pal.text);
+                        if let Some(tf) = r.total_float {
+                            let color = if tf < 0 { pal.critical } else { pal.text };
+                            cell(
+                                &painter,
+                                c[5],
+                                &tf.to_string(),
+                                Align2::RIGHT_CENTER,
+                                &font,
+                                color,
+                            );
+                        }
+
+                        // Bar.
+                        let y = rect.center().y;
+                        let color = if r.critical { pal.critical } else { pal.normal };
+                        let x0 = x_of(r.early_start);
+                        let x1 = x_of(r.early_finish);
+                        if a.kind.is_milestone() || (r.early_start == r.early_finish) {
+                            let xm = if a.kind == ActivityKind::FinishMilestone {
+                                x1
+                            } else {
+                                x0
+                            };
+                            let fill = if a.status == Status::Completed {
+                                pal.actual
+                            } else {
+                                color
+                            };
+                            gp.add(Shape::convex_polygon(
+                                vec![
+                                    pos2(xm, y - 7.0),
+                                    pos2(xm + 7.0, y),
+                                    pos2(xm, y + 7.0),
+                                    pos2(xm - 7.0, y),
+                                ],
+                                fill,
+                                Stroke::new(1.0, pal.text.gamma_multiply(0.5)),
+                            ));
+                        } else {
+                            let bar = Rect::from_min_max(
+                                pos2(x0, y - 6.0),
+                                pos2(x1.max(x0 + 2.0), y + 6.0),
+                            );
+                            match a.status {
+                                Status::Completed => {
+                                    gp.rect_filled(bar, 2.0, pal.actual);
                                 }
-                                if is_sel {
-                                    gp.rect_stroke(
-                                        bar.expand(1.5),
-                                        3.0,
-                                        Stroke::new(1.5, pal.text),
-                                        StrokeKind::Outside,
+                                Status::InProgress => {
+                                    let xd = x_of(doc.schedule.project.data_date)
+                                        .clamp(bar.left(), bar.right());
+                                    gp.rect_filled(bar, 2.0, color);
+                                    gp.rect_filled(
+                                        bar.with_max_x(xd),
+                                        CornerRadius::same(2),
+                                        pal.actual,
                                     );
                                 }
+                                Status::NotStarted => {
+                                    gp.rect_filled(bar, 2.0, color);
+                                }
                             }
-                            if view.show_float
-                                && r.late_finish > r.early_finish
-                                && a.status != Status::Completed
-                            {
-                                let xf = x_of(r.late_finish);
-                                gp.line_segment(
-                                    [pos2(x1, y + 8.0), pos2(xf, y + 8.0)],
-                                    Stroke::new(1.5, pal.float),
-                                );
-                                gp.line_segment(
-                                    [pos2(xf, y + 5.0), pos2(xf, y + 11.0)],
-                                    Stroke::new(1.5, pal.float),
-                                );
-                            }
-                            if ppd >= 4.0 {
-                                gp.text(
-                                    pos2(x1 + 10.0, y),
-                                    Align2::LEFT_CENTER,
-                                    &a.name,
-                                    small.clone(),
-                                    pal.weak,
+                            if is_sel {
+                                gp.rect_stroke(
+                                    bar.expand(1.5),
+                                    3.0,
+                                    Stroke::new(1.5, pal.text),
+                                    StrokeKind::Outside,
                                 );
                             }
                         }
-                        if resp.clicked() {
-                            actions.push(Action::Select(*id));
+                        if view.show_float
+                            && r.late_finish > r.early_finish
+                            && a.status != Status::Completed
+                        {
+                            let xf = x_of(r.late_finish);
+                            gp.line_segment(
+                                [pos2(x1, y + 8.0), pos2(xf, y + 8.0)],
+                                Stroke::new(1.5, pal.float),
+                            );
+                            gp.line_segment(
+                                [pos2(xf, y + 5.0), pos2(xf, y + 11.0)],
+                                Stroke::new(1.5, pal.float),
+                            );
+                        }
+                        if ppd >= 4.0 {
+                            gp.text(
+                                pos2(x1 + 10.0, y),
+                                Align2::LEFT_CENTER,
+                                &a.name,
+                                small.clone(),
+                                pal.weak,
+                            );
                         }
                     }
-                }
-                painter.line_segment(
-                    [
-                        pos2(rect.left(), rect.bottom()),
-                        pos2(rect.left() + tw, rect.bottom()),
-                    ],
-                    Stroke::new(0.5, pal.grid),
-                );
-            }
-
-            // Relationship lines between visible rows.
-            if let (Some(oy), Some(r), true) = (origin_y, res, view.show_links) {
-                let y_of = |row: usize| oy + row as f32 * ROW_H + ROW_H / 2.0;
-                for (ri, rel) in doc.schedule.relationships.iter().enumerate() {
-                    let (Some(&rp), Some(&rq)) = (
-                        doc.row_of.get(&rel.predecessor),
-                        doc.row_of.get(&rel.successor),
-                    ) else {
-                        continue;
-                    };
-                    if rp.max(rq) < range.start || rp.min(rq) >= range.end {
-                        continue;
+                    if resp.clicked() {
+                        actions.push(Action::Select(*id));
                     }
-                    let (Some(a), Some(b)) = (
-                        r.activities.get(&rel.predecessor),
-                        r.activities.get(&rel.successor),
-                    ) else {
-                        continue;
-                    };
-                    use v6_core::RelType::*;
-                    let (xa, from_start) = match rel.kind {
-                        FinishToStart | FinishToFinish => (x_of(a.early_finish), false),
-                        StartToStart | StartToFinish => (x_of(a.early_start), true),
-                    };
-                    let (xb, to_start) = match rel.kind {
-                        FinishToStart | StartToStart => (x_of(b.early_start), true),
-                        FinishToFinish | StartToFinish => (x_of(b.early_finish), false),
-                    };
-                    let driving = r.relationship_gaps[ri] == Some(0);
-                    let color = if driving && a.critical && b.critical {
-                        pal.link_critical
-                    } else {
-                        pal.link
-                    };
-                    let stroke = Stroke::new(1.0, color);
-                    let (ya, yb) = (y_of(rp), y_of(rq));
-                    let elbow = if from_start { xa - 6.0 } else { xa + 6.0 };
-                    let pts = if to_start && elbow <= xb - 3.0 {
-                        vec![pos2(xa, ya), pos2(elbow, ya), pos2(elbow, yb), pos2(xb, yb)]
-                    } else {
-                        let approach = if to_start { xb - 8.0 } else { xb + 8.0 };
-                        let ymid = ya + (yb - ya).signum() * ROW_H / 2.0;
-                        vec![
-                            pos2(xa, ya),
-                            pos2(elbow, ya),
-                            pos2(elbow, ymid),
-                            pos2(approach, ymid),
-                            pos2(approach, yb),
-                            pos2(xb, yb),
-                        ]
-                    };
-                    gp.add(Shape::line(pts, stroke));
-                    let dir = if to_start { 1.0 } else { -1.0 };
-                    gp.add(Shape::convex_polygon(
-                        vec![
-                            pos2(xb, yb),
-                            pos2(xb - 5.0 * dir, yb - 3.5),
-                            pos2(xb - 5.0 * dir, yb + 3.5),
-                        ],
-                        color,
-                        Stroke::NONE,
-                    ));
                 }
-            }
-
-            let xd = x_of(doc.schedule.project.data_date);
-            let mut y = clip.top();
-            while y < clip.bottom() {
-                gp.line_segment(
-                    [pos2(xd, y), pos2(xd, (y + 6.0).min(clip.bottom()))],
-                    Stroke::new(1.5, pal.data_date),
-                );
-                y += 10.0;
             }
             painter.line_segment(
                 [
-                    pos2(gantt_x0 - 1.0, clip.top()),
-                    pos2(gantt_x0 - 1.0, clip.bottom()),
+                    pos2(rect.left(), rect.bottom()),
+                    pos2(rect.left() + tw, rect.bottom()),
                 ],
-                Stroke::new(1.0, pal.grid),
+                Stroke::new(0.5, pal.grid),
             );
-        });
+        }
+
+        // Relationship lines between visible rows.
+        if let (Some(oy), Some(r), true) = (origin_y, res, view.show_links) {
+            let y_of = |row: usize| oy + row as f32 * ROW_H + ROW_H / 2.0;
+            for (ri, rel) in doc.schedule.relationships.iter().enumerate() {
+                let (Some(&rp), Some(&rq)) = (
+                    doc.row_of.get(&rel.predecessor),
+                    doc.row_of.get(&rel.successor),
+                ) else {
+                    continue;
+                };
+                if rp.max(rq) < range.start || rp.min(rq) >= range.end {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (
+                    r.activities.get(&rel.predecessor),
+                    r.activities.get(&rel.successor),
+                ) else {
+                    continue;
+                };
+                use v6_core::RelType::*;
+                let (xa, from_start) = match rel.kind {
+                    FinishToStart | FinishToFinish => (x_of(a.early_finish), false),
+                    StartToStart | StartToFinish => (x_of(a.early_start), true),
+                };
+                let (xb, to_start) = match rel.kind {
+                    FinishToStart | StartToStart => (x_of(b.early_start), true),
+                    FinishToFinish | StartToFinish => (x_of(b.early_finish), false),
+                };
+                let driving = r.relationship_gaps[ri] == Some(0);
+                let color = if driving && a.critical && b.critical {
+                    pal.link_critical
+                } else {
+                    pal.link
+                };
+                let stroke = Stroke::new(1.0, color);
+                let (ya, yb) = (y_of(rp), y_of(rq));
+                let elbow = if from_start { xa - 6.0 } else { xa + 6.0 };
+                let pts = if to_start && elbow <= xb - 3.0 {
+                    vec![pos2(xa, ya), pos2(elbow, ya), pos2(elbow, yb), pos2(xb, yb)]
+                } else {
+                    let approach = if to_start { xb - 8.0 } else { xb + 8.0 };
+                    let ymid = ya + (yb - ya).signum() * ROW_H / 2.0;
+                    vec![
+                        pos2(xa, ya),
+                        pos2(elbow, ya),
+                        pos2(elbow, ymid),
+                        pos2(approach, ymid),
+                        pos2(approach, yb),
+                        pos2(xb, yb),
+                    ]
+                };
+                gp.add(Shape::line(pts, stroke));
+                let dir = if to_start { 1.0 } else { -1.0 };
+                gp.add(Shape::convex_polygon(
+                    vec![
+                        pos2(xb, yb),
+                        pos2(xb - 5.0 * dir, yb - 3.5),
+                        pos2(xb - 5.0 * dir, yb + 3.5),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+
+        let xd = x_of(doc.schedule.project.data_date);
+        let mut y = clip.top();
+        while y < clip.bottom() {
+            gp.line_segment(
+                [pos2(xd, y), pos2(xd, (y + 6.0).min(clip.bottom()))],
+                Stroke::new(1.5, pal.data_date),
+            );
+            y += 10.0;
+        }
+        painter.line_segment(
+            [
+                pos2(gantt_x0 - 1.0, clip.top()),
+                pos2(gantt_x0 - 1.0, clip.bottom()),
+            ],
+            Stroke::new(1.0, pal.grid),
+        );
+    });
     actions
 }
 

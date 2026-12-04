@@ -1,110 +1,220 @@
-# Verano 6 (V6)
+<p align="center">
+  <img src="assets/icon.png" width="128" alt="Verano 6 icon">
+</p>
 
-A native desktop planning and scheduling app, written in Rust. It opens P6 XER exports, calculates the schedule with its own critical path engine, and saves back to XER.
+<h1 align="center">Verano 6</h1>
 
-V6 is built clean-room, from publicly documented methods and formats only: CPM scheduling and the XER text format. It contains no Oracle code.
+<p align="center">
+  <b>Fast, native project planning and CPM scheduling for Primavera P6 schedules.</b><br>
+  Open P6 XER exports, schedule, level and edit them, and save back to XER.
+</p>
 
-![V6 main window](docs/screenshot.png)
+<p align="center">
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-11%2B-black?logo=apple">
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-0078D6?logo=windows">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-orange?logo=rust">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue">
+</p>
 
-## Layout
+![Verano 6 main window](docs/screenshot.png)
 
-| Crate | What it does |
-|---|---|
-| `crates/v6-core` | Data model (project, WBS, activities, relationships, constraints, resources, assignments) and working-day calendars |
-| `crates/v6-cpm` | Scheduling engine: forward/backward pass, FS/SS/FF/SF with lags, constraints, progress against the data date, total/free float, critical path, loop detection; level-of-effort and WBS-summary activities; resource usage and leveling; schedule health checks; comparison against reference dates |
-| `crates/v6-xer` | XER reader/writer. Keeps every table it reads; saving changes only the fields V6 calculates or edits |
-| `crates/v6-app` | The desktop app (`egui`/`eframe`, GPU rendered): WBS-grouped activity table, Gantt chart, details panel, P6 comparison, schedule checks |
+---
 
-## Scheduling options
+## Contents
 
-V6 follows the scheduling behaviour that Oracle describes in its public P6 Professional documentation. Only the documented behaviour was used: no text or code was copied. **Schedule → Schedule options** sets:
+- [Why Verano 6](#why-verano-6)
+- [Features](#features)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Accuracy against P6](#accuracy-against-p6)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Known limits and roadmap](#known-limits-and-roadmap)
+- [Clean-room statement](#clean-room-statement)
+- [Legal](#legal)
 
-- **Progressed activities:** retained logic (remaining work waits for its predecessors) or progress override (it carries on from the data date). Actual dates is treated like progress override for now.
-- **Critical activities:** total float at or below a limit, or the longest path (activities finishing at the project finish and every activity that drives them).
-- **Total float:** start float, finish float, or the smaller of the two.
-- **Lag calendar:** the predecessor's (the default, as in P6), the successor's, a 24-hour calendar (every day), or the project default.
-- **Start-to-start lag:** counted from the predecessor's early start minus the lag already used (the default, as in P6), or from its actual start.
-- **Must finish by:** late dates are calculated back from this date.
-- **Open-ended activities critical:** an activity with no successor gets no float beyond its own finish.
-- **Expected finish dates:** work finishes on its expected finish date.
+## Why Verano 6
 
-Files from P6 open with the options stored in the export (the PROJECT and SCHEDOPTIONS tables). Saving writes back only the options you changed.
+- **Native and fast.** A single Rust binary with a GPU-rendered interface. It starts instantly, with no database, server or Java runtime.
+- **P6-compatible files.** It reads and writes Primavera P6 XER files. Every table and field V6 doesn't use is kept as it was, so a file can go back into P6.
+- **Results you can check.** P6 stores its own calculated dates in every XER export. V6 recalculates the schedule and shows activity by activity where its answer differs from P6's.
+- **Familiar to P6 users.** It has the same menus (File, Edit, View, Project, Tools) and Activities layout, with WBS bands, critical bars in red, relationship lines and a details pane.
 
-V6 also schedules these the way P6 describes them:
+## Features
 
-- **Level of effort:** spans from the work linked to its start to the work linked to its finish. It never drives other activities.
-- **WBS summary:** spans the activities in its WBS element and below. Its own relationships are ignored.
-- **As late as possible:** uses up the activity's free float.
-- **Mandatory constraints on non-working days:** the early date moves forward and the late date moves back.
-- **Suspend and resume dates:** the gap counts as non-working time.
+### Scheduling engine
 
-**Schedule → Check schedule** runs the usual health checks, each against a target percentage. The checks cover missing logic, hard and soft constraints, long durations, lags and float, the share of finish-to-start links, positive and negative lags, invalid progress dates, work with no resource, and negative float. Click **Fail** to jump to the activities.
+- Critical path method with forward and backward passes, using FS, SS, FF and SF relationships with positive or negative lags.
+- Work calendars with work weeks, holidays and exceptions, read from P6's own calendar data.
+- Constraints: start or finish on, on or before, on or after; mandatory start and finish; as late as possible.
+- Progress against the data date with **retained logic** or **progress override**, plus actual dates, remaining durations, expected finish dates and suspend/resume.
+- Total and free float (start, finish or smallest), critical by float limit or by **longest path**, and open-ended activities as critical.
+- Lag calendar options (predecessor, successor, 24-hour or project default) and the start-to-start lag rule, both defaulting to P6's settings.
+- Level-of-effort and WBS-summary activities.
+- Loop detection that names the activities in the loop.
 
-## Resources and leveling
+### Resources and leveling
 
-Resources (labour, equipment, material) and assignments are read from P6's RSRC, RSRCRATE and TASKRSRC tables. Units mean how many work at once, P6's quantity per hour (1 = one full-time person).
-
-**Level resources** uses a serial schedule-generation method. Activities are placed in priority order, each at the earliest day where every levelled resource stays within its limit. Started work and mandatory constraints are never moved, and neither are level-of-effort and WBS-summary activities. **Leveling options** set the priorities: any of early or late start, early or late finish, total float or activity ID, ascending or descending. Ties go to late start, total float, early start and ID. The options also choose which resources to level and can limit delays to an activity's total float. Within float, they can keep a minimum amount of float and let resources go over their limit by a set percentage before an activity is reported as unresolved. These settings are read from and saved to P6's SCHEDOPTIONS and RSRCLEVELLIST tables.
-
-After leveling, late dates and float follow the levelled order, as in P6. Each delayed activity is treated as following the activity on the same resource that freed it up.
-
-The **Resource usage** panel shows a daily histogram on the Gantt timeline, with overloaded days in red.
+- Labour, equipment and material resources and their assignments, read from RSRC, RSRCRATE and TASKRSRC.
+- **Resource usage** histogram on the Gantt timeline, with overloaded days in red.
+- **Resource leveling:**
+  - Priorities on early/late start, early/late finish, total float or activity ID, ascending or descending.
+  - Choose which resources to level.
+  - Level within float, with a minimum float to keep and an over-allocation allowance.
+- After leveling, late dates and float follow the levelled order, as in P6. Settings are read from and saved to P6's SCHEDOPTIONS and RSRCLEVELLIST tables.
 
 ![Leveling](docs/leveling.png)
 
-## Build and run
+### Editing
 
-The Rust toolchain lives in `../.tools`, so nothing is installed system-wide.
+- **Add and delete activities.**
+  - New activities go in the selected activity's WBS and calendar and are numbered the P6 way: same prefix, plus 10.
+  - Deleting asks for confirmation and removes the activity's links and resource assignments too.
+- **Activity details:**
+  - Edit the ID, name, type, original and remaining duration, and resource units.
+  - Assign and remove predecessors and successors, and change their type and lag.
+  - Driving links are marked. A link that would create a loop is refused.
+- **Filter bar:**
+  - All Activities, Critical, Milestones, Not Started, In Progress, Completed, Negative Float and 4-Week Look-ahead.
+  - Search by ID or name.
+- **Schedule check:** health checks (missing logic, constraints, long durations, lags, float, relationship types, invalid progress, unresourced work, negative float). Each check has a target, and you can jump to the failing activities.
+
+### Files
+
+- **XER import:**
+  - Reads projects, WBS, activities, relationships, calendars, resources, assignments, schedule options and leveling settings.
+  - When a file holds several projects, V6 asks which one to open. You can switch between them later.
+- **XER save:**
+  - Writes back only what changed: activities and relationships added, edited or deleted, schedule options and calculated dates.
+  - Deleting an activity also deletes its dependent rows in TASKPRED, TASKRSRC, TASKACTV, TASKMEMO, TASKPROC, TASKDOC, TASKFIN, TASKNOTE, PROJCOST and UDFVALUE.
+  - Values you didn't touch keep P6's exact text, so part-day durations survive a save.
+- **New XER files** can be created from schedules built in V6, such as the demo project.
+- Drag and drop an `.xer` file onto the window to open it.
+
+## Install
+
+### macOS (11 Big Sur or later)
+
+Build the app bundle and copy it to Applications:
 
 ```sh
-. ./.envrc.sh                      # use the project-local Rust
-cargo test --workspace             # engine, calendar and XER tests
-cargo run --release -p v6-app      # start the app
-./scripts/bundle-macos.sh          # build dist/Verano 6.app
+./scripts/bundle-macos.sh
 ```
 
-Command-line options: `v6 [file.xer] [--demo] [--select ACTIVITY_ID] [--level] [--resources] [--window options|level|checks] [--screenshot out.png]`, and `v6 --write-sample out.xer` writes the demo project.
+```sh
+ditto "dist/Verano 6.app" "/Applications/Verano 6.app"
+```
 
-## Checking against P6
+The script builds for the Mac it runs on (Apple silicon or Intel). Builds aren't notarised yet. The first time you open the app, right-click it in Finder and choose **Open**.
 
-An XER exported from P6 contains P6's own calculated dates. V6 recalculates the schedule and compares its answers with P6's (**Schedule → Compare with P6 dates**). Every real export becomes a test case. To check every project in a file from the command line:
+### Windows (10 or later)
+
+You need [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools. Then run, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+```
+
+This produces `dist\Verano6\Verano6.exe`, with the app icon and version details built into the `.exe`.
+
+### From source (any platform)
+
+```sh
+cargo run --release -p v6-app
+```
+
+## Quick start
+
+1. Open Verano 6 and choose **Open demo project**, or **File → Open XER…** (or drop an `.xer` file on the window).
+2. Press **F9** to schedule. The status bar shows the finish date, the number of critical activities and any resource overloads.
+3. Click an activity to see its details. You can edit durations and logic there, and the schedule recalculates as you type.
+4. Use **Tools → Compare with P6 dates** to see how V6's dates compare with the ones stored in the file.
+5. Use **Tools → Level resources** to remove resource overloads.
+6. Use **File → Save** to write the changes back into the same XER file.
+
+## Keyboard shortcuts
+
+| Action | Windows | macOS |
+|---|---|---|
+| Open XER | Ctrl+O | ⌘O |
+| Save | Ctrl+S | ⌘S |
+| Schedule | F9 | F9 |
+| Add activity | Insert or Ctrl+N | ⌘N |
+| Delete activity | Delete | Delete (⌫) |
+| Zoom timeline | Ctrl + scroll | ⌘ + scroll |
+
+### Command line
+
+```
+v6 [file.xer] [--project SHORT_NAME] [--filter Critical] [--select ACTIVITY_ID]
+   [--level] [--resources] [--window options|level|checks] [--screenshot out.png]
+v6 --write-sample out.xer
+```
+
+## Accuracy against P6
+
+Every XER exported from P6 contains P6's own calculated dates, which makes it a test case. To check every project in a file:
 
 ```sh
 cargo run -p v6-xer --example compare_xer -- file.xer [mismatches-to-show] [--level]
 ```
 
-Use `--level` when P6 levelled the file before exporting.
+On the public 12-project training export from Packt's P6 courses (MIT licence, not included in this repository), V6 matches P6's early dates, late dates and total float on **9 of the 12 projects**. That file covers logic, constraints, two calendars, progress updates under both progress rules, and a levelled schedule. The three differences come from known limits listed below. Two are part-day durations; one is an unlinked milestone at a day boundary.
 
-The first public P6 export tested is the workshop file from Packt's P6 courses (MIT licence, not included here). It holds 12 projects with activities, covering logic, constraints, two calendars, progress updates (retained logic and progress override) and a levelled schedule. V6 matches P6's early dates, late dates and total float on 9 of the 12 projects. The other three differ only through known limits:
+The same run also checks that saving a P6 file without edits keeps every activity and relationship.
 
-- Two copies of a schedule with a 1.5-day remaining duration. V6 works in whole days.
-- One schedule with no relationships, where unlinked milestones sit at the day boundary.
+## Architecture
 
-## How REA fits in
+| Crate | Purpose |
+|---|---|
+| [`v6-core`](crates/v6-core) | Data model (project, WBS, activities, relationships, constraints, resources, assignments, options) and working-day calendars |
+| [`v6-cpm`](crates/v6-cpm) | Scheduling engine, resource usage and leveling, schedule checks, comparison with reference dates |
+| [`v6-xer`](crates/v6-xer) | XER reader and writer that keeps every table it reads |
+| [`v6-app`](crates/v6-app) | Desktop app built with [egui](https://github.com/emilk/egui)/eframe |
 
-[REA (Reverse Engineer Anything)](https://github.com/morluto/rea) is an open-source MCP toolkit for analysing how software works at the binary level. It was the starting point for this project.
+The engine has no UI dependencies and can be used on its own, for example in tests or command-line tools.
 
-1. **Set up.** REA was cloned and built from source in the workspace next to this repo, with a project-local Node.js. It was registered with Claude Code through a project-scoped `.mcp.json`, so nothing was installed system-wide.
-2. **Inspected the installer.** The P6 setup file turned out to be a small Oracle launcher that downloads the program from a company Oracle Cloud tenant. The P6 program itself was never available for analysis.
-3. **Decided not to decompile P6.** P6 is licensed Oracle software, and its terms prohibit reverse engineering. Code derived from it would also put V6 at risk. REA was therefore **not used to analyse P6's code**, and V6 contains nothing taken from it.
-4. **Followed PhotoCraft's clean-room approach instead.** Like [PhotoCraft](https://github.com/storytold/photocraft), an open-source clean-room Photoshop alternative, V6 is built from public knowledge only: textbook CPM scheduling and the documented XER export format.
-5. **Checks behaviour from the outside, not the code.** V6 compares its results with the dates P6 writes into its own XER exports, the way PhotoCraft compares its renders with Photoshop's output.
+## Development
 
-Because REA was never needed to build V6, it has since been removed from the workspace. V6 has no dependency on it.
+The Rust toolchain lives in `../.tools`, so nothing is installed system-wide.
 
-## Current limits (v1)
+```sh
+. ./.envrc.sh                                # project-local Rust
+cargo test --workspace                       # unit and file round-trip tests
+cargo clippy --workspace --all-targets       # lints
+cargo fmt --check                            # formatting
+./scripts/make-icons.sh                      # rebuild icons from assets/icon.svg (macOS)
+```
 
-- Scheduling works in whole working days; P6 works in hours. Durations are converted using the calendar's hours per day, so part-day durations (such as 1.5 days) round up.
-- A milestone with no relationships sits at the day boundary. Its date can then differ from P6's by a day, and its float by one.
-- P6 XML files are not read yet; only XER.
-- "Actual dates" progress logic is scheduled like progress override.
-- Multiple float paths, driving/non-driving resources, resource-dependent activities on resource calendars and external (cross-project) links are not supported yet.
-- Leveling has no activity-priority field yet. A P6 priority list that sorts on it is read without that entry.
-- Schedule check targets are V6 defaults. The baseline checks (late activities, BEI) need baselines, which V6 doesn't support yet.
-- Leveling uses a constant limit per resource and the activity's calendar. Resource calendars, curves and time-varying limits are not used yet.
-- Costs and baselines are not yet supported.
-- XER files created from scratch in V6 have not yet been tested for import into P6. Files that came from P6 keep all their original tables.
+| Path | Contents |
+|---|---|
+| `assets/` | App icon: SVG master, PNG (window icon), ICNS (macOS) and ICO (Windows) |
+| `samples/` | Demo project as an XER file |
+| `scripts/` | macOS bundle, Windows package and icon scripts |
+| `docs/` | Screenshots |
 
-## Disclaimer
+## Known limits and roadmap
 
-V6 is an independent project. It is not affiliated with, endorsed by or sponsored by Oracle. Oracle, Primavera and P6 are trademarks of Oracle and/or its affiliates; they are used here only to describe file-format compatibility.
+- **Time units:** scheduling works in whole working days, while P6 works in hours. Part-day durations (such as 1.5 days) round up in calculations, but are saved unchanged.
+- **Unlinked milestones:** a milestone with no relationships sits at the day boundary, so it can differ from P6 by a day.
+- **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
+- **Float paths and links:** multiple float paths and external (cross-project) links are not supported.
+- **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.
+- **Leveling priority:** there's no activity priority field to sort on yet.
+- **P6 features not built yet:** costs, baselines, activity codes, user-defined fields, group & sort, saved layouts, and the EPS/WBS/Resources windows. Constraints and calendars are read-only in the app.
+- **File formats:** P6 XML is not read; only XER. New XER files created in V6 haven't yet been tested importing into P6.
+
+**Next up:** baselines with variance columns, activity codes with group & sort, editable constraints and calendars, P6 XML import, and signed release builds.
+
+## Clean-room statement
+
+Verano 6 is built only from public knowledge: textbook CPM scheduling, the documented XER export format and Oracle's public P6 help pages for behaviour. It contains no Oracle code and was not built by decompiling or reverse engineering P6. Its results are checked from the outside, against the dates P6 writes into its own exports.
+
+An open-source binary-analysis toolkit, [REA](https://github.com/morluto/rea), was considered at the start. The P6 installer turned out to be only a download launcher, and P6's licence forbids reverse engineering, so REA was never used on P6. It has since been removed from the workspace. The approach follows clean-room projects such as [PhotoCraft](https://github.com/storytold/photocraft).
+
+## Legal
+
+Copyright © Danesh Selwal. All rights reserved. No open-source licence has been chosen yet.
+
+Verano 6 is an independent project. It is not affiliated with, endorsed by or sponsored by Oracle. Oracle, Primavera and P6 are trademarks of Oracle and/or its affiliates and are used here only to describe file compatibility.

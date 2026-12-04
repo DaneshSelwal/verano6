@@ -30,6 +30,14 @@ pub enum ActivityKind {
 }
 
 impl ActivityKind {
+    pub const ALL: [Self; 6] = [
+        Self::Task,
+        Self::ResourceDependent,
+        Self::LevelOfEffort,
+        Self::StartMilestone,
+        Self::FinishMilestone,
+        Self::WbsSummary,
+    ];
     pub fn is_milestone(self) -> bool {
         matches!(self, Self::StartMilestone | Self::FinishMilestone)
     }
@@ -71,6 +79,12 @@ pub enum RelType {
 }
 
 impl RelType {
+    pub const ALL: [Self; 4] = [
+        Self::FinishToStart,
+        Self::StartToStart,
+        Self::FinishToFinish,
+        Self::StartToFinish,
+    ];
     pub fn code(self) -> &'static str {
         match self {
             Self::FinishToStart => "FS",

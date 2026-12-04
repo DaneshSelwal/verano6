@@ -4,7 +4,7 @@
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use v6_core::{ActivityId, Schedule, WbsId};
+use v6_core::{Activity, ActivityId, Schedule, Status, WbsId};
 use v6_cpm::compare::Comparison;
 use v6_cpm::level::{LevelReport, Overload, Usage};
 use v6_cpm::{CpmError, ScheduleResult};
@@ -26,6 +26,60 @@ pub enum Row {
     },
 }
 
+/// Quick activity filters, like P6's Filter bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickFilter {
+    #[default]
+    All,
+    Critical,
+    Milestones,
+    NotStarted,
+    InProgress,
+    Completed,
+    NegativeFloat,
+    /// Activities that are not finished and start within 4 weeks of the
+    /// data date.
+    LookAhead,
+}
+
+impl QuickFilter {
+    pub const ALL: [Self; 8] = [
+        Self::All,
+        Self::Critical,
+        Self::Milestones,
+        Self::NotStarted,
+        Self::InProgress,
+        Self::Completed,
+        Self::NegativeFloat,
+        Self::LookAhead,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All Activities",
+            Self::Critical => "Critical",
+            Self::Milestones => "Milestones",
+            Self::NotStarted => "Not Started",
+            Self::InProgress => "In Progress",
+            Self::Completed => "Completed",
+            Self::NegativeFloat => "Negative Float",
+            Self::LookAhead => "4-Week Look-ahead",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filter {
+    pub kind: QuickFilter,
+    /// Matches activity ID or name, ignoring case.
+    pub text: String,
+}
+
+impl Filter {
+    pub fn is_active(&self) -> bool {
+        self.kind != QuickFilter::All || !self.text.trim().is_empty()
+    }
+}
+
 pub struct Doc {
     pub path: Option<PathBuf>,
     pub xer: Option<XerFile>,
@@ -41,6 +95,9 @@ pub struct Doc {
     pub level_report: Option<LevelReport>,
     pub usage: Usage,
     pub overloads: Vec<Overload>,
+    pub filter: Filter,
+    /// Activities shown / total after the filter.
+    pub shown: usize,
 }
 
 /// Pseudo WBS id for activities without a (known) WBS node.
@@ -61,6 +118,8 @@ impl Doc {
             level_report: None,
             usage: HashMap::new(),
             overloads: vec![],
+            filter: Filter::default(),
+            shown: 0,
         };
         d.recalc(&HashSet::new());
         d
@@ -124,7 +183,32 @@ impl Doc {
         }
 
         let mut acts: HashMap<WbsId, Vec<&v6_core::Activity>> = HashMap::new();
-        for a in &s.activities {
+        let needle = self.filter.text.trim().to_lowercase();
+        let keep = |a: &v6_core::Activity| {
+            if !needle.is_empty()
+                && !a.code.to_lowercase().contains(&needle)
+                && !a.name.to_lowercase().contains(&needle)
+            {
+                return false;
+            }
+            let r = res.and_then(|r| r.activities.get(&a.id));
+            match self.filter.kind {
+                QuickFilter::All => true,
+                QuickFilter::Critical => r.is_some_and(|r| r.critical),
+                QuickFilter::Milestones => a.kind.is_milestone(),
+                QuickFilter::NotStarted => a.status == Status::NotStarted,
+                QuickFilter::InProgress => a.status == Status::InProgress,
+                QuickFilter::Completed => a.status == Status::Completed,
+                QuickFilter::NegativeFloat => r.and_then(|r| r.total_float).is_some_and(|f| f < 0),
+                QuickFilter::LookAhead => {
+                    let dd = s.project.data_date;
+                    a.status != Status::Completed
+                        && r.is_some_and(|r| r.start < dd + chrono::Duration::days(28))
+                }
+            }
+        };
+        let filtering = self.filter.is_active();
+        for a in s.activities.iter().filter(|a| keep(a)) {
             let w = a.wbs.filter(|w| known.contains(w)).unwrap_or(NO_WBS);
             acts.entry(w).or_default().push(a);
         }
@@ -184,8 +268,12 @@ impl Doc {
             acts: &HashMap<WbsId, Vec<&v6_core::Activity>>,
             spans: &HashMap<WbsId, (Option<NaiveDate>, Option<NaiveDate>)>,
             collapsed: &HashSet<WbsId>,
+            filtering: bool,
             rows: &mut Vec<Row>,
         ) {
+            if filtering && !spans.get(&w.id).is_some_and(|(a, _)| a.is_some()) {
+                return;
+            }
             let kids = children.get(&Some(w.id));
             let own = acts.get(&w.id);
             let (start, finish) = spans.get(&w.id).copied().unwrap_or((None, None));
@@ -213,11 +301,22 @@ impl Doc {
                 });
             }
             for c in kids.into_iter().flatten() {
-                walk(c, depth + 1, children, acts, spans, collapsed, rows);
+                walk(
+                    c,
+                    depth + 1,
+                    children,
+                    acts,
+                    spans,
+                    collapsed,
+                    filtering,
+                    rows,
+                );
             }
         }
         for root in children.get(&None).into_iter().flatten() {
-            walk(root, 0, &children, &acts, &spans, collapsed, &mut rows);
+            walk(
+                root, 0, &children, &acts, &spans, collapsed, filtering, &mut rows,
+            );
         }
         if let Some(orphans) = acts.get(&NO_WBS) {
             let label = if s.wbs.is_empty() {
@@ -245,6 +344,7 @@ impl Doc {
             }
         }
 
+        self.shown = acts.values().map(Vec::len).sum();
         self.row_of = rows
             .iter()
             .enumerate()
@@ -265,8 +365,141 @@ impl Doc {
                 v6_xer::update_xer(&mut x, &self.schedule, r);
                 x.to_bytes()
             }
-            (Some(x), None) => x.to_bytes(),
+            (Some(x), None) => {
+                let mut x = x.clone();
+                v6_xer::update_xer_structure(&mut x, &self.schedule);
+                x.to_bytes()
+            }
             (None, r) => v6_xer::new_xer(&self.schedule, r).to_bytes(),
         }
+    }
+
+    /// A task id not used by this schedule or anywhere in its XER file.
+    pub fn next_activity_id(&self) -> ActivityId {
+        let own = self
+            .schedule
+            .activities
+            .iter()
+            .map(|a| a.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let file = self
+            .xer
+            .as_ref()
+            .map(|x| v6_xer::next_id(x, "TASK", "task_id"))
+            .unwrap_or(1);
+        own.max(file)
+    }
+
+    /// The next activity ID after `like` (same prefix, number + 10), the
+    /// way P6 numbers new activities.
+    pub fn next_activity_code(&self, like: Option<&str>) -> String {
+        let split = |c: &str| {
+            let n = c.len() - c.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
+            let (p, d) = c.split_at(c.len() - n);
+            (p.to_string(), d.to_string())
+        };
+        let (prefix, digits) = like.map(split).unwrap_or(("A".into(), "1000".into()));
+        let width = digits.len().max(4);
+        let max = self
+            .schedule
+            .activities
+            .iter()
+            .filter_map(|a| {
+                let (p, d) = split(&a.code);
+                (p == prefix && !d.is_empty()).then(|| d.parse::<u64>().ok())?
+            })
+            .max();
+        let n = max.map(|m| m + 10).unwrap_or(1000);
+        format!("{prefix}{n:0width$}")
+    }
+
+    /// Add a new activity in the same WBS (and calendar) as `near`.
+    pub fn add_activity(&mut self, near: Option<ActivityId>) -> ActivityId {
+        let near = near.and_then(|n| self.schedule.activity(n)).cloned();
+        let id = self.next_activity_id();
+        let code = self.next_activity_code(near.as_ref().map(|a| a.code.as_str()));
+        let mut a = Activity::new(id, code, "New Activity", 5);
+        if let Some(n) = &near {
+            a.wbs = n.wbs;
+            a.calendar = n.calendar;
+        } else {
+            a.wbs = self
+                .schedule
+                .wbs
+                .iter()
+                .find(|w| w.parent.is_none())
+                .map(|w| w.id);
+        }
+        self.schedule.activities.push(a);
+        self.dirty = true;
+        id
+    }
+
+    /// Delete an activity with its relationships and resource assignments.
+    pub fn delete_activity(&mut self, id: ActivityId) {
+        let s = &mut self.schedule;
+        s.activities.retain(|a| a.id != id);
+        s.relationships
+            .retain(|r| r.predecessor != id && r.successor != id);
+        s.assignments.retain(|a| a.activity != id);
+        self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_number_filter_and_delete_activities() {
+        let mut d = Doc::new(crate::sample::sample_schedule(), None, None);
+        let n = d.schedule.activities.len();
+        let first = d.schedule.activities[0].clone();
+        let id = d.add_activity(Some(first.id));
+        let a = d.schedule.activity(id).unwrap().clone();
+        assert_eq!(a.wbs, first.wbs);
+        assert!(!d.schedule.activities[..n].iter().any(|x| x.code == a.code));
+        assert!(d.schedule.activities[..n].iter().all(|x| x.id < id));
+        d.schedule.relationships.push(v6_core::Relationship {
+            predecessor: first.id,
+            successor: id,
+            kind: v6_core::RelType::FinishToStart,
+            lag_days: 0,
+        });
+        d.recalc(&HashSet::new());
+
+        d.filter.text = a.code.clone();
+        d.rebuild_rows(&HashSet::new());
+        assert_eq!(d.shown, 1);
+        assert!(d.row_of.contains_key(&id));
+        d.filter.text = "no such activity".into();
+        d.rebuild_rows(&HashSet::new());
+        assert_eq!(d.shown, 0);
+        assert!(d.rows.is_empty());
+        d.filter = Filter::default();
+
+        d.delete_activity(id);
+        d.recalc(&HashSet::new());
+        assert_eq!(d.schedule.activities.len(), n);
+        assert!(
+            !d.schedule
+                .relationships
+                .iter()
+                .any(|r| r.successor == id || r.predecessor == id)
+        );
+        let max = d
+            .schedule
+            .activities
+            .iter()
+            .filter_map(|a| a.code.strip_prefix('D')?.parse::<u64>().ok())
+            .max()
+            .unwrap();
+        assert_eq!(
+            d.next_activity_code(Some("D1010")),
+            format!("D{}", max + 10)
+        );
+        assert_eq!(d.next_activity_code(Some("X")), "X1000");
     }
 }

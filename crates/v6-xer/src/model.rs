@@ -3,7 +3,7 @@
 use crate::calendar::{apply_clndr_data, to_clndr_data};
 use crate::{Encoding, Table, XerError, XerFile};
 use chrono::{NaiveDate, NaiveDateTime};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use v6_core::calendar::prev;
 use v6_core::{
     Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, CriticalBy,
@@ -828,11 +828,280 @@ fn hours(days: f64, hpd: f64) -> String {
     }
 }
 
+/// The next free id in `table.field` (one more than the largest in use).
+pub fn next_id(x: &XerFile, table: &str, field: &str) -> u64 {
+    x.table(table)
+        .map(|t| {
+            t.rows
+                .iter()
+                .filter_map(|r| id(t.get(r, field)))
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+        + 1
+}
+
+/// Tables whose rows belong to one activity through `task_id`.
+const TASK_CHILD_TABLES: &[&str] = &[
+    "TASKRSRC", "TASKACTV", "TASKMEMO", "TASKPROC", "TASKDOC", "TASKFIN", "TASKNOTE", "PROJCOST",
+];
+
+/// Make the TASK and TASKPRED tables match the schedule: add rows for new
+/// activities and relationships, delete rows (and their dependent rows) for
+/// ones removed in V6, and update codes, WBS, types and lags.
+fn sync_structure(x: &mut XerFile, s: &Schedule) {
+    let proj = s.project.id;
+    let ours: HashSet<u64> = s.activities.iter().map(|a| a.id).collect();
+    let cal_default = s
+        .project
+        .default_calendar
+        .or(s.calendars.first().map(|c| c.id))
+        .unwrap_or(0);
+
+    // Activities removed in V6.
+    let mut removed: HashSet<u64> = HashSet::new();
+    let mut existing: HashSet<u64> = HashSet::new();
+    if let Some(tt) = x.table_mut("TASK") {
+        let mut keep = Vec::with_capacity(tt.rows.len());
+        for r in std::mem::take(&mut tt.rows) {
+            let tid = id(tt.get(&r, "task_id"));
+            if id(tt.get(&r, "proj_id")) == Some(proj)
+                && let Some(t) = tid
+                && !ours.contains(&t)
+            {
+                removed.insert(t);
+                continue;
+            }
+            if let Some(t) = tid {
+                existing.insert(t);
+            }
+            keep.push(r);
+        }
+        tt.rows = keep;
+    }
+    if !removed.is_empty() {
+        let gone = |t: &Table, r: &[String], f: &str| {
+            id(t.get(r, f)).is_some_and(|v| removed.contains(&v))
+        };
+        for name in TASK_CHILD_TABLES {
+            if let Some(t) = x.table_mut(name) {
+                let rows = std::mem::take(&mut t.rows);
+                t.rows = rows
+                    .into_iter()
+                    .filter(|r| !gone(t, r, "task_id"))
+                    .collect();
+            }
+        }
+        if let Some(t) = x.table_mut("TASKPRED") {
+            let rows = std::mem::take(&mut t.rows);
+            t.rows = rows
+                .into_iter()
+                .filter(|r| !gone(t, r, "task_id") && !gone(t, r, "pred_task_id"))
+                .collect();
+        }
+        // User-defined field values attached to tasks.
+        let task_udfs: HashSet<u64> = x
+            .table("UDFTYPE")
+            .map(|t| {
+                t.rows
+                    .iter()
+                    .filter(|r| t.get(r, "table_name") == Some("TASK"))
+                    .filter_map(|r| id(t.get(r, "udf_type_id")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(t) = x.table_mut("UDFVALUE") {
+            let rows = std::mem::take(&mut t.rows);
+            t.rows = rows
+                .into_iter()
+                .filter(|r| {
+                    !(id(t.get(r, "udf_type_id")).is_some_and(|u| task_udfs.contains(&u))
+                        && gone(t, r, "fk_id"))
+                })
+                .collect();
+        }
+    }
+
+    // New activities: copy the settings of an existing activity of this
+    // project (so P6 gets the fields it expects) and fill in V6's values.
+    if let Some(tt) = x.table_mut("TASK") {
+        let template = tt
+            .rows
+            .iter()
+            .find(|r| id(tt.get(r, "proj_id")) == Some(proj))
+            .cloned();
+        const KEEP: &[&str] = &[
+            "rev_fdbk_flag",
+            "est_wt",
+            "lock_plan_flag",
+            "auto_compute_act_flag",
+            "complete_pct_type",
+            "duration_type",
+            "priority_type",
+            "float_path",
+        ];
+        for a in s.activities.iter().filter(|a| !existing.contains(&a.id)) {
+            let mut row = vec![String::new(); tt.fields.len()];
+            if let Some(t) = &template {
+                for f in KEEP {
+                    if let Some(c) = tt.col(f) {
+                        row[c] = t[c].clone();
+                    }
+                }
+            }
+            tt.rows.push(row);
+            let i = tt.rows.len() - 1;
+            let hpd = s.calendar_for(a).hours_per_day;
+            tt.set(i, "task_id", a.id.to_string());
+            tt.set(i, "proj_id", proj.to_string());
+            tt.set(i, "clndr_id", a.calendar.unwrap_or(cal_default).to_string());
+            tt.set(i, "phys_complete_pct", "0".into());
+            tt.set(i, "status_code", status_code(a.status).into());
+            tt.set(i, "remain_drtn_hr_cnt", hours(a.remaining_days as f64, hpd));
+            for (f, v) in [
+                ("rev_fdbk_flag", "N"),
+                ("lock_plan_flag", "N"),
+                ("auto_compute_act_flag", "Y"),
+                ("complete_pct_type", "CP_Drtn"),
+                ("duration_type", "DT_FixedDUR2"),
+                ("priority_type", "PT_Normal"),
+            ] {
+                if tt.col(f).is_some_and(|c| tt.rows[i][c].is_empty()) {
+                    tt.set(i, f, v.into());
+                }
+            }
+        }
+    }
+
+    // Relationships between this project's activities.
+    if x.table("TASKPRED").is_none() && !s.relationships.is_empty() {
+        x.tables.push(Table::new(
+            "TASKPRED",
+            &[
+                "task_pred_id",
+                "task_id",
+                "pred_task_id",
+                "proj_id",
+                "pred_proj_id",
+                "pred_type",
+                "lag_hr_cnt",
+            ],
+        ));
+    }
+    let mut next = next_id(x, "TASKPRED", "task_pred_id");
+    let hpd_of = |succ: u64| {
+        s.activity(succ)
+            .map(|a| s.calendar_for(a).hours_per_day)
+            .unwrap_or(8.0)
+    };
+    let mut want: HashMap<(u64, u64), &Relationship> = HashMap::new();
+    for r in &s.relationships {
+        want.entry((r.predecessor, r.successor)).or_insert(r);
+    }
+    let Some(t) = x.table_mut("TASKPRED") else {
+        return;
+    };
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    let rows = std::mem::take(&mut t.rows);
+    for r in rows {
+        let pair = (id(t.get(&r, "pred_task_id")), id(t.get(&r, "task_id")));
+        if let (Some(p), Some(q)) = pair
+            && ours.contains(&p)
+            && ours.contains(&q)
+        {
+            match want.get(&(p, q)) {
+                Some(rel) if seen.insert((p, q)) => {
+                    t.rows.push(r);
+                    let i = t.rows.len() - 1;
+                    let old_type = t.get(&t.rows[i], "pred_type").unwrap_or("").to_string();
+                    if old_type != rel_code(rel.kind) {
+                        t.set(i, "pred_type", rel_code(rel.kind).into());
+                    }
+                    let h = hpd_of(q);
+                    let old_lag = num(t.get(&t.rows[i], "lag_hr_cnt")).unwrap_or(0.0);
+                    if (old_lag / h).round() as i64 != rel.lag_days {
+                        t.set(i, "lag_hr_cnt", hours(rel.lag_days as f64, h));
+                    }
+                }
+                _ => {} // Deleted in V6 (or a duplicate).
+            }
+            continue;
+        }
+        t.rows.push(r);
+    }
+    for rel in &s.relationships {
+        let key = (rel.predecessor, rel.successor);
+        if !seen.insert(key) {
+            continue;
+        }
+        t.rows.push(vec![String::new(); t.fields.len()]);
+        let i = t.rows.len() - 1;
+        t.set(i, "task_pred_id", next.to_string());
+        next += 1;
+        t.set(i, "task_id", rel.successor.to_string());
+        t.set(i, "pred_task_id", rel.predecessor.to_string());
+        t.set(i, "proj_id", proj.to_string());
+        t.set(i, "pred_proj_id", proj.to_string());
+        t.set(i, "pred_type", rel_code(rel.kind).into());
+        t.set(
+            i,
+            "lag_hr_cnt",
+            hours(rel.lag_days as f64, hpd_of(rel.successor)),
+        );
+    }
+}
+
+/// Write V6's edits (including added or deleted activities and
+/// relationships) and schedule options into `x`, without calculated dates.
+pub fn update_xer_structure(x: &mut XerFile, s: &Schedule) {
+    store_options(x, s);
+    store_level(x, s);
+    sync_structure(x, s);
+    write_task_fields(x, s);
+}
+
+fn write_task_fields(x: &mut XerFile, s: &Schedule) {
+    let Some(tt) = x.table_mut("TASK") else {
+        return;
+    };
+    let by_id: HashMap<u64, &Activity> = s.activities.iter().map(|a| (a.id, a)).collect();
+    for i in 0..tt.rows.len() {
+        let Some(a) = id(tt.get(&tt.rows[i], "task_id")).and_then(|t| by_id.get(&t)) else {
+            continue;
+        };
+        let hpd = s.calendar_for(a).hours_per_day;
+        let set_if = |tt: &mut Table, f: &str, v: String| {
+            if tt.get(&tt.rows[i], f) != Some(v.as_str()) {
+                tt.set(i, f, v);
+            }
+        };
+        set_if(tt, "task_code", a.code.clone());
+        set_if(tt, "task_name", a.name.clone());
+        set_if(tt, "task_type", kind_code(a.kind).into());
+        set_if(
+            tt,
+            "wbs_id",
+            a.wbs.map(|w| w.to_string()).unwrap_or_default(),
+        );
+        let old = num(tt.get(&tt.rows[i], "target_drtn_hr_cnt")).map(|h| (h / hpd).round() as i64);
+        if old != Some(a.duration_days) {
+            tt.set(i, "target_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
+        }
+        if a.status == Status::NotStarted {
+            let old =
+                num(tt.get(&tt.rows[i], "remain_drtn_hr_cnt")).map(|h| (h / hpd).round() as i64);
+            if old != Some(a.duration_days) {
+                tt.set(i, "remain_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
+            }
+        }
+    }
+}
+
 /// Write V6's edits, schedule options and calculated dates into `x`, leaving
 /// all other tables and fields as they were.
 pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
-    store_options(x, s);
-    store_level(x, s);
+    update_xer_structure(x, s);
     if let Some(pt) = x.table_mut("PROJECT") {
         for i in 0..pt.rows.len() {
             if id(pt.get(&pt.rows[i], "proj_id")) == Some(s.project.id) {
@@ -849,11 +1118,6 @@ pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
             continue;
         };
         let hpd = s.calendar_for(a).hours_per_day;
-        tt.set(i, "task_name", a.name.clone());
-        tt.set(i, "target_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
-        if a.status == Status::NotStarted {
-            tt.set(i, "remain_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
-        }
         let Some(res) = r.activities.get(&a.id) else {
             continue;
         };

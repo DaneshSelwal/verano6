@@ -294,3 +294,77 @@ fn leveling_settings_from_p6_and_back() {
     let st = x.table("SCHEDOPTIONS").unwrap();
     assert_eq!(st.get(&st.rows[0], "level_all_rsrc_flag"), Some("Y"));
 }
+
+#[test]
+fn added_and_deleted_activities_and_links_reach_the_xer() {
+    // Two projects; project 1 has A1 -> A2 -> A3, project 2 has B1.
+    let xer = "ERMHDR\t20.12\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\n%R\t1\tP\t2026-03-02 08:00\n%R\t2\tQ\t2026-03-02 08:00\n\
+%T\tTASK\n%F\ttask_id\tproj_id\ttask_code\ttask_name\ttarget_drtn_hr_cnt\tremain_drtn_hr_cnt\tduration_type\tguid\n\
+%R\t10\t1\tA1\tOne\t12\t12\tDT_FixedDrtn\tg1\n%R\t11\t1\tA2\tTwo\t40\t40\tDT_FixedDrtn\tg2\n%R\t12\t1\tA3\tThree\t8\t8\tDT_FixedDrtn\tg3\n%R\t20\t2\tB1\tOther\t8\t8\tDT_FixedDrtn\tg4\n\
+%T\tTASKPRED\n%F\ttask_pred_id\ttask_id\tpred_task_id\tproj_id\tpred_proj_id\tpred_type\tlag_hr_cnt\n\
+%R\t1\t11\t10\t1\t1\tPR_FS\t0\n%R\t2\t12\t11\t1\t1\tPR_FS\t0\n%R\t3\t20\t12\t2\t1\tPR_FS\t0\n\
+%T\tTASKRSRC\n%F\ttaskrsrc_id\ttask_id\tproj_id\trsrc_id\n%R\t1\t11\t1\t7\n%R\t2\t10\t1\t7\n%E\n";
+    let mut x = XerFile::parse(xer.as_bytes()).unwrap();
+    assert_eq!(
+        project_list(&x),
+        vec![(1, "P".into(), 3), (2, "Q".into(), 1)]
+    );
+    let mut s = load_project(&x, 1).unwrap();
+    // Delete A2, link A1 -> A3 SS+1, add A4 after A3.
+    s.activities.retain(|a| a.code != "A2");
+    s.relationships
+        .retain(|r| r.predecessor != 11 && r.successor != 11);
+    s.relationships.push(Relationship {
+        predecessor: 10,
+        successor: 12,
+        kind: RelType::StartToStart,
+        lag_days: 1,
+    });
+    let new_id = next_id(&x, "TASK", "task_id");
+    assert_eq!(new_id, 21);
+    s.activities.push(Activity::new(new_id, "A4", "Four", 2));
+    s.relationships.push(Relationship {
+        predecessor: 12,
+        successor: new_id,
+        kind: RelType::FinishToStart,
+        lag_days: 0,
+    });
+    let r = v6_cpm::schedule(&s).unwrap();
+    update_xer(&mut x, &s, &r);
+
+    let tt = x.table("TASK").unwrap();
+    let codes: Vec<_> = tt
+        .rows
+        .iter()
+        .map(|r| tt.get(r, "task_code").unwrap())
+        .collect();
+    assert_eq!(codes, vec!["A1", "A3", "B1", "A4"]);
+    let a4 = tt.rows.last().unwrap();
+    assert_eq!(tt.get(a4, "duration_type"), Some("DT_FixedDrtn"));
+    assert_eq!(tt.get(a4, "guid"), None);
+    assert_eq!(tt.get(a4, "target_drtn_hr_cnt"), Some("16"));
+    // A1's part-day duration is kept as P6 wrote it.
+    assert_eq!(tt.get(&tt.rows[0], "target_drtn_hr_cnt"), Some("12"));
+    let tr = x.table("TASKRSRC").unwrap();
+    assert_eq!(tr.rows.len(), 1);
+
+    let back = load_project(&XerFile::parse(&x.to_bytes()).unwrap(), 1).unwrap();
+    let mut links: Vec<_> = back
+        .relationships
+        .iter()
+        .map(|r| (r.predecessor, r.successor, r.kind, r.lag_days))
+        .collect();
+    links.sort_by_key(|l| (l.0, l.1));
+    assert_eq!(
+        links,
+        vec![
+            (10, 12, RelType::StartToStart, 1),
+            (12, 21, RelType::FinishToStart, 0)
+        ]
+    );
+    // The link into the other project is kept.
+    let pt = x.table("TASKPRED").unwrap();
+    assert!(pt.rows.iter().any(|r| pt.get(r, "task_id") == Some("20")));
+    assert_eq!(pt.rows.len(), 3);
+}

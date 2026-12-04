@@ -5,3 +5,6 @@ V6_TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd)/.tool
 export CARGO_HOME="$V6_TOOLS/cargo"
 export RUSTUP_HOME="$V6_TOOLS/rustup"
 export PATH="$CARGO_HOME/bin:$PATH"
+# GitHub CLI: use the copy already on this Mac, if present.
+V6_GH="$HOME/Documents/agy/github-cli/gh_2.106.0_macOS_arm64/bin"
+[ -x "$V6_GH/gh" ] && export PATH="$V6_GH:$PATH"

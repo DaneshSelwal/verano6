@@ -1,4 +1,4 @@
-use crate::doc::{Doc, NO_WBS};
+use crate::doc::{Doc, NO_WBS, QuickFilter};
 use crate::gantt::{self, Action, GanttView};
 use crate::sample::sample_schedule;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use v6_core::{
-    ActivityId, CriticalBy, FloatKind, LagCalendar, LevelKey, ProgressLogic, ResourceId, Status,
-    WbsId,
+    ActivityId, ActivityKind, CriticalBy, FloatKind, LagCalendar, LevelKey, ProgressLogic, RelType,
+    Relationship, ResourceId, Status, WbsId,
 };
 use v6_cpm::check::{Subject, Target, Thresholds, check_schedule};
 use v6_cpm::{CpmError, Warning};
@@ -16,6 +16,17 @@ use v6_cpm::{CpmError, Warning};
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const RECALC: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F9);
+const ADD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Insert);
+const ADD_MAC: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Delete);
+
+/// An XER with several projects, waiting for the user to pick one.
+struct PickProject {
+    xer: v6_xer::XerFile,
+    path: Option<PathBuf>,
+    /// Project id, short name, activity count.
+    list: Vec<(u64, String, usize)>,
+}
 
 pub struct V6App {
     doc: Option<Doc>,
@@ -35,6 +46,10 @@ pub struct V6App {
     show_options: bool,
     show_level: bool,
     thresholds: Thresholds,
+    pick: Option<PickProject>,
+    /// Typed text in the "assign predecessor / successor" boxes.
+    assign: [String; 2],
+    confirm_delete: Option<ActivityId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,6 +70,10 @@ pub struct Launch {
     pub resources: bool,
     /// Open a window at start: "options", "level" or "checks".
     pub window: Option<String>,
+    /// Project short name to open from a multi-project XER.
+    pub project: Option<String>,
+    /// Quick filter to apply at start (its label, e.g. "Critical").
+    pub filter: Option<String>,
 }
 
 impl V6App {
@@ -76,9 +95,12 @@ impl V6App {
             show_options: false,
             show_level: false,
             thresholds: Thresholds::default(),
+            pick: None,
+            assign: Default::default(),
+            confirm_delete: None,
         };
         if let Some(p) = launch.open {
-            app.open_path(&p);
+            app.open_path_project(&p, launch.project.as_deref());
         } else if launch.demo {
             app.open_sample();
         }
@@ -92,6 +114,14 @@ impl V6App {
         }
         if launch.level {
             app.level(true);
+        }
+        if let (Some(f), Some(doc)) = (launch.filter, app.doc.as_mut())
+            && let Some(k) = QuickFilter::ALL
+                .into_iter()
+                .find(|k| k.label().eq_ignore_ascii_case(&f))
+        {
+            doc.filter.kind = k;
+            doc.rebuild_rows(&app.collapsed);
         }
         match launch.window.as_deref() {
             Some("options") => app.show_options = true,
@@ -179,17 +209,228 @@ impl V6App {
     }
 
     fn open_path(&mut self, p: &Path) {
-        let loaded = std::fs::read(p)
+        self.open_path_project(p, None);
+    }
+
+    /// Open an XER. When it holds several projects, ask which one (unless
+    /// `want` names one by its short name).
+    fn open_path_project(&mut self, p: &Path, want: Option<&str>) {
+        let parsed = std::fs::read(p)
             .map_err(|e| e.to_string())
-            .and_then(|b| v6_xer::XerFile::parse(&b).map_err(|e| e.to_string()))
-            .and_then(|x| {
-                v6_xer::load_schedule(&x)
-                    .map(|s| (s, x))
-                    .map_err(|e| e.to_string())
+            .and_then(|b| v6_xer::XerFile::parse(&b).map_err(|e| e.to_string()));
+        let x = match parsed {
+            Ok(x) => x,
+            Err(e) => return self.error(format!("Could not open {}: {e}", p.display())),
+        };
+        let list: Vec<_> = v6_xer::project_list(&x)
+            .into_iter()
+            .filter(|(_, _, n)| *n > 0)
+            .collect();
+        let chosen = want.and_then(|w| {
+            list.iter()
+                .find(|(_, code, _)| code.eq_ignore_ascii_case(w))
+                .map(|(id, ..)| *id)
+        });
+        if let Some(w) = want
+            && chosen.is_none()
+        {
+            self.error(format!("No project \"{w}\" in {}.", p.display()));
+        }
+        match chosen {
+            Some(id) => self.load_from(x, Some(p.to_path_buf()), id),
+            None if list.len() > 1 => {
+                self.pick = Some(PickProject {
+                    xer: x,
+                    path: Some(p.to_path_buf()),
+                    list,
+                });
+            }
+            None => match v6_xer::load_schedule(&x) {
+                Ok(s) => self.set_doc(Doc::new(s, Some(x), Some(p.to_path_buf()))),
+                Err(e) => self.error(format!("Could not open {}: {e}", p.display())),
+            },
+        }
+    }
+
+    fn load_from(&mut self, x: v6_xer::XerFile, path: Option<PathBuf>, proj: u64) {
+        match v6_xer::load_project(&x, proj) {
+            Ok(s) => self.set_doc(Doc::new(s, Some(x), path)),
+            Err(e) => self.error(format!("Could not open project: {e}")),
+        }
+    }
+
+    /// Choose another project from the open XER file.
+    fn switch_project(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let Some(x) = &doc.xer else { return };
+        let list: Vec<_> = v6_xer::project_list(x)
+            .into_iter()
+            .filter(|(_, _, n)| *n > 0)
+            .collect();
+        let x = match (doc.dirty, &doc.result) {
+            // Keep unsaved edits: carry them into the file first.
+            (true, Ok(r)) => {
+                let mut x = x.clone();
+                v6_xer::update_xer(&mut x, &doc.schedule, r);
+                x
+            }
+            (true, Err(_)) => {
+                let mut x = x.clone();
+                v6_xer::update_xer_structure(&mut x, &doc.schedule);
+                x
+            }
+            _ => x.clone(),
+        };
+        self.pick = Some(PickProject {
+            xer: x,
+            path: doc.path.clone(),
+            list,
+        });
+    }
+
+    fn project_count(&self) -> usize {
+        self.doc
+            .as_ref()
+            .and_then(|d| d.xer.as_ref())
+            .map(|x| {
+                v6_xer::project_list(x)
+                    .iter()
+                    .filter(|(_, _, n)| *n > 0)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn pick_window(&mut self, ctx: &egui::Context) {
+        let Some(pick) = &self.pick else { return };
+        let mut chosen = None;
+        let mut open = true;
+        let current = self.doc.as_ref().map(|d| d.schedule.project.id);
+        egui::Window::new("Open Project")
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([420.0, 320.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{} holds {} projects. Choose one to open.",
+                    pick.path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "This file".into()),
+                    pick.list.len()
+                ));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("pick_projects")
+                        .striped(true)
+                        .num_columns(3)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.strong("Project ID");
+                            ui.strong("Activities");
+                            ui.label("");
+                            ui.end_row();
+                            for (id, code, n) in &pick.list {
+                                let t = if Some(*id) == current {
+                                    RichText::new(code).strong()
+                                } else {
+                                    RichText::new(code)
+                                };
+                                ui.label(t);
+                                ui.label(n.to_string());
+                                if ui.button("Open").clicked() {
+                                    chosen = Some(*id);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
             });
-        match loaded {
-            Ok((s, x)) => self.set_doc(Doc::new(s, Some(x), Some(p.to_path_buf()))),
-            Err(e) => self.error(format!("Could not open {}: {e}", p.display())),
+        if let Some(id) = chosen {
+            let pick = self.pick.take().expect("pick");
+            let dirty = self.doc.as_ref().is_some_and(|d| d.dirty);
+            self.load_from(pick.xer, pick.path, id);
+            if dirty && let Some(d) = self.doc.as_mut() {
+                // The edits made before switching live in the file now.
+                d.dirty = true;
+            }
+        } else if !open {
+            self.pick = None;
+        }
+    }
+
+    fn add_activity(&mut self) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let id = doc.add_activity(self.selected);
+        doc.recalc(&self.collapsed);
+        let code = doc.schedule.activity(id).map(|a| a.code.clone());
+        self.selected = Some(id);
+        self.bottom = BottomTab::Details;
+        self.view.scroll_to = Some(id);
+        self.info(format!(
+            "Added activity {}. Name it and link it in Activity details.",
+            code.unwrap_or_default()
+        ));
+    }
+
+    fn delete_activity(&mut self, id: ActivityId) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let code = doc.schedule.activity(id).map(|a| a.code.clone());
+        doc.delete_activity(id);
+        doc.recalc(&self.collapsed);
+        if self.selected == Some(id) {
+            self.selected = None;
+        }
+        self.info(format!("Deleted activity {}.", code.unwrap_or_default()));
+    }
+
+    fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_delete else {
+            return;
+        };
+        let Some(doc) = &self.doc else { return };
+        let Some(a) = doc.schedule.activity(id) else {
+            self.confirm_delete = None;
+            return;
+        };
+        let links = doc
+            .schedule
+            .relationships
+            .iter()
+            .filter(|r| r.predecessor == id || r.successor == id)
+            .count();
+        let label = format!("{} — {}", a.code, a.name);
+        let mut answer = None;
+        egui::Window::new("Delete activity")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Delete {label}?"));
+                if links > 0 {
+                    ui.label(
+                        RichText::new(format!("Its {links} relationships are deleted too.")).weak(),
+                    );
+                }
+                ui.label(RichText::new("Nothing changes in the file until you save.").weak());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Delete").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                self.confirm_delete = None;
+                self.delete_activity(id);
+            }
+            Some(false) => self.confirm_delete = None,
+            None => {}
         }
     }
 
@@ -227,7 +468,7 @@ impl V6App {
                     "Scheduled. Project finish {}.",
                     r.project_finish_date.format("%d-%b-%Y")
                 ),
-                Err(e) => format!("Cannot schedule: {e}. See Schedule → Checks."),
+                Err(e) => format!("Cannot schedule: {e}. See Tools → Check schedule."),
             };
             self.info(msg);
         }
@@ -269,6 +510,8 @@ impl V6App {
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
+        let has = self.doc.is_some();
+        let sel = self.selected;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui
@@ -285,8 +528,17 @@ impl V6App {
                     ui.close();
                     self.open_sample();
                 }
+                if ui
+                    .add_enabled(
+                        self.project_count() > 1,
+                        egui::Button::new("Open another project in this file…"),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.switch_project();
+                }
                 ui.separator();
-                let has = self.doc.is_some();
                 if ui
                     .add_enabled(
                         has,
@@ -305,69 +557,39 @@ impl V6App {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button("Exit").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Schedule", |ui| {
-                let has = self.doc.is_some();
+            ui.menu_button("Edit", |ui| {
                 if ui
-                    .add_enabled(has, egui::Button::new("Schedule now").shortcut_text("F9"))
+                    .add_enabled(
+                        has,
+                        egui::Button::new("Add activity")
+                            .shortcut_text(format!("Ins / {}", ui.ctx().format_shortcut(&ADD_MAC))),
+                    )
                     .clicked()
                 {
                     ui.close();
-                    self.recalc();
+                    self.add_activity();
                 }
                 if ui
-                    .add_enabled(has, egui::Button::new("Schedule options…"))
+                    .add_enabled(
+                        sel.is_some(),
+                        egui::Button::new("Delete activity").shortcut_text("Del"),
+                    )
                     .clicked()
                 {
                     ui.close();
-                    self.show_options = true;
-                }
-                if ui
-                    .add_enabled(has, egui::Button::new("Compare with P6 dates…"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.show_compare = true;
-                }
-                if ui
-                    .add_enabled(has, egui::Button::new("Check schedule…"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.show_checks = true;
+                    self.confirm_delete = sel;
                 }
                 ui.separator();
                 if ui
-                    .add_enabled(has, egui::Button::new("Level resources"))
+                    .add_enabled(sel.is_some(), egui::Button::new("Assign predecessors…"))
                     .clicked()
                 {
                     ui.close();
-                    self.level(true);
-                }
-                if ui
-                    .add_enabled(has, egui::Button::new("Leveling options…"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.show_level = true;
-                }
-                let levelled = self.doc.as_ref().is_some_and(|d| d.levelled);
-                if ui
-                    .add_enabled(levelled, egui::Button::new("Remove leveling"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.level(false);
-                }
-                if ui
-                    .add_enabled(has, egui::Button::new("Resource usage"))
-                    .clicked()
-                {
-                    ui.close();
-                    self.bottom = BottomTab::Resources;
+                    self.bottom = BottomTab::Details;
                 }
             });
             ui.menu_button("View", |ui| {
@@ -381,6 +603,17 @@ impl V6App {
                 ui.checkbox(&mut self.view.show_links, "Relationship lines");
                 ui.checkbox(&mut self.view.show_float, "Total float bars");
                 ui.separator();
+                ui.menu_button("Filter", |ui| {
+                    if let Some(d) = self.doc.as_mut() {
+                        for k in QuickFilter::ALL {
+                            if ui.radio(d.filter.kind == k, k.label()).clicked() {
+                                d.filter.kind = k;
+                                d.rebuild_rows(&self.collapsed);
+                                ui.close();
+                            }
+                        }
+                    }
+                });
                 if ui.button("Expand all").clicked() {
                     ui.close();
                     self.collapsed.clear();
@@ -410,9 +643,121 @@ impl V6App {
                     }
                 }
                 ui.separator();
+                let res_open = self.bottom == BottomTab::Resources;
+                if ui
+                    .add_enabled(has, egui::Button::selectable(res_open, "Resource usage"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.bottom = BottomTab::Resources;
+                }
+                ui.separator();
                 egui::widgets::global_theme_preference_buttons(ui);
             });
+            ui.menu_button("Project", |ui| {
+                if ui
+                    .add_enabled(has, egui::Button::new("Schedule options…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_options = true;
+                }
+                if ui
+                    .add_enabled(has, egui::Button::new("Leveling options…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_level = true;
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        self.project_count() > 1,
+                        egui::Button::new("Projects in this file…"),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.switch_project();
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                if ui
+                    .add_enabled(has, egui::Button::new("Schedule…").shortcut_text("F9"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.recalc();
+                }
+                if ui
+                    .add_enabled(has, egui::Button::new("Level resources"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.level(true);
+                }
+                let levelled = self.doc.as_ref().is_some_and(|d| d.levelled);
+                if ui
+                    .add_enabled(levelled, egui::Button::new("Remove leveling"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.level(false);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(has, egui::Button::new("Check schedule…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_checks = true;
+                }
+                if ui
+                    .add_enabled(has, egui::Button::new("Compare with P6 dates…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_compare = true;
+                }
+            });
         });
+    }
+
+    /// P6-style "Filter:" bar above the activity table.
+    fn filter_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let before = doc.filter.clone();
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            egui::ComboBox::from_id_salt("quick_filter")
+                .selected_text(doc.filter.kind.label())
+                .show_ui(ui, |ui| {
+                    for k in QuickFilter::ALL {
+                        ui.selectable_value(&mut doc.filter.kind, k, k.label());
+                    }
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut doc.filter.text)
+                    .hint_text("Find activity ID or name")
+                    .desired_width(220.0),
+            );
+            if doc.filter.is_active() {
+                if ui.small_button("Clear").clicked() {
+                    doc.filter = Default::default();
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{} of {} activities",
+                        doc.shown,
+                        doc.schedule.activities.len()
+                    ))
+                    .weak(),
+                );
+            }
+        });
+        if doc.filter != before {
+            doc.rebuild_rows(&self.collapsed);
+        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -425,6 +770,21 @@ impl V6App {
                 .clicked()
             {
                 self.save(false);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(self.doc.is_some(), egui::Button::new("➕ Add"))
+                .on_hover_text("Add an activity (Insert)")
+                .clicked()
+            {
+                self.add_activity();
+            }
+            if ui
+                .add_enabled(self.selected.is_some(), egui::Button::new("🗑 Delete"))
+                .on_hover_text("Delete the selected activity (Delete)")
+                .clicked()
+            {
+                self.confirm_delete = self.selected;
             }
             ui.separator();
             if ui
@@ -568,6 +928,8 @@ impl V6App {
         };
         let mut changed = false;
         let mut jump = None;
+        let mut remove = None;
+        let mut add = None;
         let res = doc
             .result
             .as_ref()
@@ -587,6 +949,14 @@ impl V6App {
                             .num_columns(2)
                             .spacing([12.0, 4.0])
                             .show(ui, |ui| {
+                                ui.label("Activity ID");
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut a.code)
+                                            .desired_width(140.0),
+                                    )
+                                    .changed();
+                                ui.end_row();
                                 ui.label("Name");
                                 changed |= ui
                                     .add(
@@ -596,7 +966,21 @@ impl V6App {
                                     .changed();
                                 ui.end_row();
                                 ui.label("Type");
-                                ui.label(a.kind.label());
+                                let before = a.kind;
+                                egui::ComboBox::from_id_salt("act_kind")
+                                    .selected_text(a.kind.label())
+                                    .show_ui(ui, |ui| {
+                                        for k in ActivityKind::ALL {
+                                            ui.selectable_value(&mut a.kind, k, k.label());
+                                        }
+                                    });
+                                if a.kind != before {
+                                    if a.kind.is_milestone() && a.status == Status::NotStarted {
+                                        a.duration_days = 0;
+                                        a.remaining_days = 0;
+                                    }
+                                    changed = true;
+                                }
                                 ui.end_row();
                                 ui.label("Status");
                                 ui.label(a.status.label());
@@ -734,15 +1118,26 @@ impl V6App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        let gaps = doc.result.as_ref().ok().map(|r| &r.relationship_gaps);
-                        for (title, is_pred) in [("Predecessors", true), ("Successors", false)] {
+                        let gaps: Vec<Option<i64>> = doc
+                            .result
+                            .as_ref()
+                            .ok()
+                            .map(|r| r.relationship_gaps.clone())
+                            .unwrap_or_default();
+                        for (slot, (title, is_pred)) in
+                            [("Predecessors", true), ("Successors", false)]
+                                .into_iter()
+                                .enumerate()
+                        {
                             ui.strong(title);
                             egui::Grid::new(title)
                                 .striped(true)
-                                .num_columns(5)
+                                .num_columns(6)
                                 .spacing([10.0, 2.0])
                                 .show(ui, |ui| {
-                                    for (ri, rel) in doc.schedule.relationships.iter().enumerate() {
+                                    let sch = &mut doc.schedule;
+                                    for ri in 0..sch.relationships.len() {
+                                        let rel = &sch.relationships[ri];
                                         let other = if is_pred && rel.successor == sel {
                                             rel.predecessor
                                         } else if !is_pred && rel.predecessor == sel {
@@ -750,41 +1145,130 @@ impl V6App {
                                         } else {
                                             continue;
                                         };
-                                        let Some(o) = doc.schedule.activity(other) else {
+                                        let Some(o) = sch.activities.iter().find(|a| a.id == other)
+                                        else {
                                             continue;
                                         };
                                         if ui.link(&o.code).clicked() {
                                             jump = Some(other);
                                         }
                                         ui.label(&o.name);
-                                        ui.label(rel.kind.code());
-                                        ui.label(if rel.lag_days == 0 {
-                                            String::new()
-                                        } else {
-                                            format!("{:+}d", rel.lag_days)
-                                        });
-                                        match gaps.and_then(|g| g.get(ri).copied().flatten()) {
+                                        let rel = &mut sch.relationships[ri];
+                                        let before = (rel.kind, rel.lag_days);
+                                        egui::ComboBox::from_id_salt(("rel_kind", ri))
+                                            .width(48.0)
+                                            .selected_text(rel.kind.code())
+                                            .show_ui(ui, |ui| {
+                                                for k in RelType::ALL {
+                                                    ui.selectable_value(&mut rel.kind, k, k.code());
+                                                }
+                                            });
+                                        ui.add(
+                                            egui::DragValue::new(&mut rel.lag_days)
+                                                .range(-10_000..=10_000)
+                                                .suffix(" d"),
+                                        )
+                                        .on_hover_text("Lag");
+                                        changed |= (rel.kind, rel.lag_days) != before;
+                                        match gaps.get(ri).copied().flatten() {
                                             Some(0) => ui.label(RichText::new("driving").strong()),
                                             Some(g) => {
                                                 ui.label(RichText::new(format!("gap {g}d")).weak())
                                             }
                                             None => ui.label(""),
                                         };
+                                        if ui
+                                            .small_button("🗑")
+                                            .on_hover_text("Remove this relationship")
+                                            .clicked()
+                                        {
+                                            remove = Some(ri);
+                                        }
                                         ui.end_row();
                                     }
                                 });
+                            // Assign: type an activity ID or part of a name.
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.assign[slot])
+                                        .hint_text(if is_pred {
+                                            "Assign predecessor…"
+                                        } else {
+                                            "Assign successor…"
+                                        })
+                                        .desired_width(180.0),
+                                );
+                            });
+                            let q = self.assign[slot].trim().to_lowercase();
+                            if !q.is_empty() {
+                                let mut n = 0;
+                                for o in &doc.schedule.activities {
+                                    if o.id == sel
+                                        || !(o.code.to_lowercase().contains(&q)
+                                            || o.name.to_lowercase().contains(&q))
+                                    {
+                                        continue;
+                                    }
+                                    let linked = doc.schedule.relationships.iter().any(|r| {
+                                        (r.predecessor == o.id && r.successor == sel)
+                                            || (r.predecessor == sel && r.successor == o.id)
+                                    });
+                                    if ui
+                                        .add_enabled(
+                                            !linked,
+                                            egui::Button::new(format!("{}  {}", o.code, o.name))
+                                                .small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        add = Some(if is_pred { (o.id, sel) } else { (sel, o.id) });
+                                        self.assign[slot].clear();
+                                    }
+                                    n += 1;
+                                    if n == 6 {
+                                        ui.label(RichText::new("…type more to narrow").weak());
+                                        break;
+                                    }
+                                }
+                                if n == 0 {
+                                    ui.label(RichText::new("No matching activity").weak());
+                                }
+                            }
                             ui.add_space(6.0);
                         }
                     });
                 });
             });
 
+        if let Some(ri) = remove {
+            doc.schedule.relationships.remove(ri);
+            changed = true;
+        }
+        let mut looped = false;
+        if let Some((p, q)) = add {
+            doc.schedule.relationships.push(Relationship {
+                predecessor: p,
+                successor: q,
+                kind: RelType::FinishToStart,
+                lag_days: 0,
+            });
+            if v6_cpm::schedule(&doc.schedule).is_err_and(|e| matches!(e, CpmError::Loop(_))) {
+                doc.schedule.relationships.pop();
+                looped = true;
+            } else {
+                changed = true;
+            }
+        }
         if changed {
             doc.dirty = true;
             doc.recalc(&self.collapsed);
         }
         if let Some(j) = jump {
             self.selected = Some(j);
+            self.view.scroll_to = Some(j);
+        }
+        if looped {
+            self.error("That relationship would make a loop, so it was not added.");
         }
     }
 
@@ -1174,7 +1658,7 @@ impl V6App {
                             });
                         ui.radio_value(desc, false, "Ascending");
                         ui.radio_value(desc, true, "Descending");
-                        if ui.small_button("✕").clicked() {
+                        if ui.small_button("🗑").clicked() {
                             remove = Some(n);
                         }
                     });
@@ -1274,6 +1758,20 @@ impl eframe::App for V6App {
         if let Some(p) = dropped {
             self.open_path(&p);
         }
+        if self.doc.is_some() && !ctx.egui_wants_keyboard_input() {
+            let (add, del) = ctx.input_mut(|i| {
+                (
+                    i.consume_shortcut(&ADD) || i.consume_shortcut(&ADD_MAC),
+                    i.consume_shortcut(&DELETE) || i.consume_key(Modifiers::NONE, Key::Backspace),
+                )
+            });
+            if add {
+                self.add_activity();
+            }
+            if del && self.selected.is_some() {
+                self.confirm_delete = self.selected;
+            }
+        }
 
         let title = self
             .doc
@@ -1352,9 +1850,11 @@ impl eframe::App for V6App {
             if let Err(e) = &doc.result {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    format!("Cannot schedule: {e}. Open Schedule → Checks for details."),
+                    format!("Cannot schedule: {e}. Open Tools → Check schedule for details."),
                 );
             }
+            self.filter_bar(ui);
+            let Some(doc) = &self.doc else { return };
             let actions = gantt::show(ui, doc, &mut self.view, self.selected, &self.collapsed);
             for a in actions {
                 match a {
@@ -1374,6 +1874,8 @@ impl eframe::App for V6App {
         self.checks_window(&ctx);
         self.options_window(&ctx);
         self.level_window(&ctx);
+        self.pick_window(&ctx);
+        self.confirm_window(&ctx);
         self.screenshot_step(&ctx);
     }
 }
