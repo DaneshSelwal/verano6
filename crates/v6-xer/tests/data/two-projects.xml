@@ -14,10 +14,10 @@
       <StandardWorkHours><DayOfWeek>Friday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
       <StandardWorkHours><DayOfWeek>Saturday</DayOfWeek><WorkTime/></StandardWorkHours>
     </StandardWorkWeek>
-    <HolidayExceptions>
+    <HolidayOrExceptions>
       <HolidayOrException><Date>2026-03-04T00:00:00</Date><WorkTime/></HolidayOrException>
       <HolidayOrException><Date>2026-03-07T00:00:00</Date><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></HolidayOrException>
-    </HolidayExceptions>
+    </HolidayOrExceptions>
   </Calendar>
   <Resource>
     <ObjectId>900</ObjectId><Id>CARP</Id><Name>Carpenters &amp; joiners</Name><ResourceType>Labor</ResourceType><MaxUnitsPerTime>2</MaxUnitsPerTime>
@@ -62,5 +62,25 @@
     <ObjectId>2</ObjectId><Id>OTHER</Id><Name>Other project</Name><DataDate>2026-03-02T08:00:00</DataDate>
     <ActivityDefaultCalendarObjectId>600</ActivityDefaultCalendarObjectId>
     <Activity><ObjectId>200</ObjectId><Id>B1</Id><Name>Other work</Name><Type>Task Dependent</Type><Status>Not Started</Status><PlannedDuration>8</PlannedDuration><RemainingDuration>8</RemainingDuration></Activity>
+    <ScheduleOptions>
+      <ComputeTotalFloatType>Smallest of Start Float and Finish Float</ComputeTotalFloatType>
+      <CriticalActivityFloatThreshold>16</CriticalActivityFloatThreshold>
+      <CriticalActivityPathType>Critical Float</CriticalActivityPathType>
+      <LevelAllResources>0</LevelAllResources>
+      <LevelWithinFloat>1</LevelWithinFloat>
+      <MakeOpenEndedActivitiesCritical>1</MakeOpenEndedActivitiesCritical>
+      <MaximumMultipleFloatPaths>4</MaximumMultipleFloatPaths>
+      <MinFloatToPreserve>8</MinFloatToPreserve>
+      <MultipleFloatPathsEnabled>1</MultipleFloatPathsEnabled>
+      <MultipleFloatPathsEndingActivityObjectId>200</MultipleFloatPathsEndingActivityObjectId>
+      <MultipleFloatPathsUseTotalFloat>0</MultipleFloatPathsUseTotalFloat>
+      <OutOfSequenceScheduleType>Progress Override</OutOfSequenceScheduleType>
+      <OverAllocationPercentage>25</OverAllocationPercentage>
+      <PriorityList>(0||total_float_hr_cnt(sort_type|DESC)())(1||task_code(sort_type|ASC)())</PriorityList>
+      <RelationshipLagCalendar>24 Hour Calendar</RelationshipLagCalendar>
+      <ResourceList>900</ResourceList>
+      <StartToStartLagCalculationType>0</StartToStartLagCalculationType>
+      <UseExpectedFinishDates>0</UseExpectedFinishDates>
+    </ScheduleOptions>
   </Project>
 </APIBusinessObjects>

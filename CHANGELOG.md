@@ -23,6 +23,9 @@
 - Scheduling and leveling work in half hours: two half-day jobs can share a person on one day, and a leveled schedule with no overloads matches the unleveled one exactly. For 20,000 activities, scheduling takes about 35 ms (was 12 ms) and leveling about 245 ms (was 68 ms).
 - The resource histogram counts part-day work as its share of each day.
 
+### Fixed
+- P6 XML import now reads calendar holidays and exceptions (P6's `HolidayOrExceptions` list) and each project's schedule options: out-of-sequence logic, float type, lag calendar, critical setting, leveling settings with the chosen resources and priorities, and multiple float paths. All 12 projects of the training XML now match P6, as the XER does.
+
 ## [0.1.0] - 2026-12-04
 
 First public release.

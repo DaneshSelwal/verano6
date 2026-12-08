@@ -176,7 +176,11 @@ fn calendar(e: &Element, cid: u64) -> Calendar {
             c.work_week = days;
         }
     }
-    if let Some(ex) = e.child("HolidayExceptions") {
+    // P6 names the list HolidayOrExceptions; accept the shorter name too.
+    if let Some(ex) = e
+        .child("HolidayOrExceptions")
+        .or_else(|| e.child("HolidayExceptions"))
+    {
         for h in ex.all("HolidayOrException") {
             let Some(d) = h
                 .get("Date")
@@ -214,6 +218,124 @@ fn calendar(e: &Element, cid: u64) -> Calendar {
 }
 
 /// Convert a P6 XML document into an XER file in memory.
+/// A P6 XML yes/no ("1"/"0") as an XER flag.
+fn yn(v: Option<&str>) -> String {
+    match v.map(str::trim) {
+        Some("1") | Some("true") => "Y".into(),
+        Some("0") | Some("false") => "N".into(),
+        _ => String::new(),
+    }
+}
+
+/// P6 XML PriorityList, e.g. `(0||early_start_date(sort_type|ASC|…)())`,
+/// in the XER LevelPriorityList form (`early_start_date,/ASC` entries
+/// separated by DEL characters).
+fn priority_list(v: &str) -> String {
+    let mut out = String::new();
+    let mut rest = v;
+    while let Some(i) = rest.find("||") {
+        rest = &rest[i + 2..];
+        let field: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let desc = rest
+            .split(')')
+            .next()
+            .is_some_and(|args| args.contains("sort_type|DESC"));
+        if !field.is_empty() {
+            out.push_str(&field);
+            out.push_str(if desc { ",/DESC" } else { ",/ASC" });
+            out.push('\u{7f}');
+        }
+    }
+    out.push_str("\u{7f}\u{7f}");
+    out
+}
+
+/// A project's ScheduleOptions as SCHEDOPTIONS and RSRCLEVELLIST rows.
+fn add_options(opts: &mut Builder, list: &mut Builder, o: &Element, pid: &str) {
+    let (retained, overrides) = match o.get("OutOfSequenceScheduleType") {
+        Some(t) if t.to_ascii_lowercase().contains("override") => ("N", "Y"),
+        Some(t) if t.to_ascii_lowercase().contains("actual") => ("N", "N"),
+        _ => ("Y", "N"),
+    };
+    let resources: Vec<&str> = o
+        .get("ResourceList")
+        .map(|l| {
+            l.split(|c: char| !c.is_ascii_digit())
+                .filter(|r| !r.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    // Without the list of chosen resources, level them all.
+    let all = if resources.is_empty() {
+        "Y".into()
+    } else {
+        yn(o.get("LevelAllResources"))
+    };
+    let limit = o.get("MaximumMultipleFloatPaths").map(str::trim);
+    opts.row(&[
+        ("schedoptions_id", pid.into()),
+        ("proj_id", pid.into()),
+        ("sched_retained_logic", retained.into()),
+        ("sched_progress_override", overrides.into()),
+        ("sched_float_type", text(o.get("ComputeTotalFloatType"))),
+        (
+            "sched_calendar_on_relationship_lag",
+            text(o.get("RelationshipLagCalendar")),
+        ),
+        (
+            "sched_open_critical_flag",
+            yn(o.get("MakeOpenEndedActivitiesCritical")),
+        ),
+        (
+            "sched_use_expect_end_flag",
+            yn(o.get("UseExpectedFinishDates")),
+        ),
+        (
+            "sched_lag_early_start_flag",
+            yn(o.get("StartToStartLagCalculationType")),
+        ),
+        ("level_within_float_flag", yn(o.get("LevelWithinFloat"))),
+        ("level_float_thrs_cnt", text(o.get("MinFloatToPreserve"))),
+        (
+            "level_over_alloc_pct",
+            text(o.get("OverAllocationPercentage")),
+        ),
+        ("level_all_rsrc_flag", all),
+        (
+            "LevelPriorityList",
+            o.get("PriorityList").map(priority_list).unwrap_or_default(),
+        ),
+        (
+            "enable_multiple_longest_path_calc",
+            yn(o.get("MultipleFloatPathsEnabled")),
+        ),
+        (
+            "use_total_float_multiple_longest_paths",
+            yn(o.get("MultipleFloatPathsUseTotalFloat")),
+        ),
+        (
+            "limit_multiple_longest_path_calc",
+            if limit.is_some() { "Y" } else { "N" }.into(),
+        ),
+        ("max_multiple_longest_path", text(limit)),
+        (
+            "key_activity_for_multiple_longest_paths",
+            text(o.get("MultipleFloatPathsEndingActivityObjectId")),
+        ),
+    ]);
+    for r in resources {
+        let n = list.0.rows.len() + 1;
+        list.row(&[
+            ("rsrc_level_list_id", n.to_string()),
+            ("schedoptions_id", pid.into()),
+            ("rsrc_id", r.into()),
+        ]);
+    }
+}
+
 pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let source = String::from_utf8_lossy(bytes);
@@ -246,7 +368,37 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
             "last_recalc_date",
             "plan_start_date",
             "plan_end_date",
+            "critical_path_type",
+            "critical_drtn_hr_cnt",
         ],
+    );
+    let mut opts = Builder::new(
+        "SCHEDOPTIONS",
+        &[
+            "schedoptions_id",
+            "proj_id",
+            "sched_retained_logic",
+            "sched_progress_override",
+            "sched_float_type",
+            "sched_calendar_on_relationship_lag",
+            "sched_open_critical_flag",
+            "sched_use_expect_end_flag",
+            "sched_lag_early_start_flag",
+            "level_within_float_flag",
+            "level_float_thrs_cnt",
+            "level_over_alloc_pct",
+            "level_all_rsrc_flag",
+            "LevelPriorityList",
+            "enable_multiple_longest_path_calc",
+            "use_total_float_multiple_longest_paths",
+            "limit_multiple_longest_path_calc",
+            "max_multiple_longest_path",
+            "key_activity_for_multiple_longest_paths",
+        ],
+    );
+    let mut level_list = Builder::new(
+        "RSRCLEVELLIST",
+        &["rsrc_level_list_id", "schedoptions_id", "rsrc_id"],
     );
     let mut wbs = Builder::new(
         "PROJWBS",
@@ -447,6 +599,7 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
         let pnum: u64 = pid.parse().unwrap_or(0);
         // The project's own WBS node (P6 keeps the project name there).
         let node = (1u64 << 52) + pnum;
+        let o = p.child("ScheduleOptions");
         proj.row(&[
             ("proj_id", pid.into()),
             ("proj_short_name", text(p.get("Id"))),
@@ -457,7 +610,24 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
             ),
             ("plan_start_date", date(p.get("PlannedStartDate"))),
             ("plan_end_date", date(p.get("MustFinishByDate"))),
+            (
+                "critical_path_type",
+                text(
+                    o.and_then(|o| o.get("CriticalActivityPathType"))
+                        .or(p.get("CriticalActivityPathType")),
+                ),
+            ),
+            (
+                "critical_drtn_hr_cnt",
+                text(
+                    o.and_then(|o| o.get("CriticalActivityFloatThreshold"))
+                        .or(p.get("CriticalActivityFloatLimit")),
+                ),
+            ),
         ]);
+        if let Some(o) = o {
+            add_options(&mut opts, &mut level_list, o, pid);
+        }
         wbs.row(&[
             ("wbs_id", node.to_string()),
             ("proj_id", pid.into()),
@@ -602,6 +772,12 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
         tables.extend([atype.0, acode.0]);
     }
     tables.extend([task.0, pred.0, trsrc.0]);
+    if !opts.0.rows.is_empty() {
+        tables.push(opts.0);
+    }
+    if !level_list.0.rows.is_empty() {
+        tables.push(level_list.0);
+    }
     if !tactv.0.rows.is_empty() {
         tables.push(tactv.0);
     }

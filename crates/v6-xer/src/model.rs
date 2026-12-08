@@ -388,7 +388,8 @@ fn load_options(
         .rows
         .iter()
         .find(|r| id(st.get(r, "proj_id")) == Some(proj_id))
-        .or(st.rows.first())
+        // A row for no project in particular covers them all.
+        .or(st.rows.first().filter(|r| st.get(r, "proj_id").is_none()))
     else {
         return o;
     };

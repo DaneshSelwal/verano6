@@ -617,6 +617,33 @@ fn p6_xml_import() {
     assert_eq!(s.assignments[0].units_per_day, 1.5);
     assert_eq!(s.code_values.len(), 2);
 
+    // Schedule options, leveling settings and the leveled resources.
+    {
+        use v6_core::{CriticalBy, FloatKind, LagCalendar, LevelKey, ProgressLogic};
+        let o = load_project(&x, 2).unwrap();
+        assert_eq!(o.options.progress, ProgressLogic::ProgressOverride);
+        assert_eq!(o.options.float, FloatKind::Smallest);
+        assert_eq!(o.options.lag_calendar, LagCalendar::TwentyFourHour);
+        assert_eq!(o.options.critical, CriticalBy::TotalFloat(2.0));
+        assert!(o.options.open_ended_critical);
+        assert!(!o.options.use_expected_finish);
+        assert!(!o.options.ss_lag_from_early_start);
+        let fp = o.options.float_paths;
+        assert!(fp.enabled && !fp.by_total_float);
+        assert_eq!((fp.max_paths, fp.end), (4, Some(200)));
+        assert!(o.level.within_float);
+        assert_eq!(o.level.preserve_min_float, 1);
+        assert_eq!(o.level.max_overallocation_pct, 25.0);
+        assert_eq!(o.level.resources, Some(vec![900]));
+        assert_eq!(
+            o.level.priority,
+            vec![(LevelKey::TotalFloat, true), (LevelKey::ActivityId, false)]
+        );
+        // Project 1 gives no options: P6's defaults.
+        assert_eq!(s.options.progress, ProgressLogic::RetainedLogic);
+        assert_eq!(s.level.resources, None);
+    }
+
     // It schedules, matches the dates P6 stored, and saves as XER.
     let r = v6_cpm::schedule(&s).unwrap();
     let c = v6_cpm::compare::compare(&s, &r);
