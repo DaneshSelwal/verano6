@@ -12,6 +12,7 @@
 <p align="center">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-11%2B-black?logo=apple">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-0078D6?logo=windows">
+  <img alt="Linux" src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-orange?logo=rust">
   <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue">
@@ -21,7 +22,8 @@
 <p align="center">
   <b><a href="https://daneshselwal.github.io/verano6/">Website</a></b> ·
   <b><a href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-macOS.dmg">Download for macOS</a></b> ·
-  <b><a href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Windows-x64.zip">Download for Windows</a></b>
+  <b><a href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Windows-x64.zip">Download for Windows</a></b> ·
+  <b><a href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Linux-x64.tar.gz">Download for Linux</a></b>
 </p>
 
 ![Verano 6 main window](docs/screenshot.png)
@@ -122,6 +124,7 @@ Download the latest build from [Releases](https://github.com/DaneshSelwal/verano
 
 - **macOS 11+** (Apple silicon and Intel): open `Verano-6-macOS.dmg` and drag Verano 6 to Applications. The first time, right-click the app and choose **Open** (builds aren't notarised yet).
 - **Windows 10+** (x64): unzip `Verano-6-Windows-x64.zip` and run `Verano6.exe`. If SmartScreen appears, choose **More info → Run anyway**.
+- **Linux** (x64, glibc 2.35+ such as Ubuntu 22.04 or later, X11 or Wayland): extract `Verano-6-Linux-x64.tar.gz` and run `./install.sh` in the extracted folder to add Verano 6 to your applications menu (`./install.sh --uninstall` removes it), or just run `./verano6`.
 
 ### Build on macOS
 
@@ -146,6 +149,10 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 ```
 
 This produces `dist\Verano6\Verano6.exe`, with the app icon and version details built into the `.exe`.
+
+### Build on Linux
+
+Install Rust and the GUI development packages (on Ubuntu: `libxkbcommon-dev libgtk-3-dev libwayland-dev libgl1-mesa-dev`), then run `./scripts/package-linux.sh`. It produces `dist/Verano-6-Linux-x64.tar.gz`.
 
 ### From source (any platform)
 
@@ -224,7 +231,7 @@ cargo run --release -p v6-xer --example stress -- 20000   # time every stage
 V6_FUZZ_ROUNDS=5000 cargo test --release -p v6-xer corrupted   # damaged-file fuzz
 ```
 
-CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushing a `v*` tag builds the DMG and zip and publishes a GitHub release; changes under `site/` redeploy the [website](https://daneshselwal.github.io/verano6/).
+CI runs formatting, Clippy, tests and the fuzz test on macOS, Windows and Linux. Pushing a `v*` tag builds the DMG, the Windows zip and the Linux archive and publishes a GitHub release; changes under `site/` redeploy the [website](https://daneshselwal.github.io/verano6/).
 
 **Performance** (20,000 activities, Apple-silicon laptop): CPM 35 ms, leveling 245 ms (both in half hours), open 40 ms, save 29 ms, growing linearly with size.
 
@@ -232,7 +239,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 |---|---|
 | `assets/` | App icon: SVG master, PNG (window icon), ICNS (macOS) and ICO (Windows) |
 | `samples/` | Demo project as an XER file |
-| `scripts/` | macOS bundle, Windows package and icon scripts |
+| `scripts/` | macOS bundle, Windows and Linux packages, and icon scripts |
 | `docs/` | Screenshots |
 
 ## Known limits and roadmap

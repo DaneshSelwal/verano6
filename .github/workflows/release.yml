@@ -48,8 +48,29 @@ jobs:
           name: windows
           path: dist/Verano-6-Windows-x64.zip
           if-no-files-found: error
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Linux GUI libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libwayland-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo test --workspace --locked
+      - run: ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/Verano-6-Linux-x64.tar.gz
+          if-no-files-found: error
   publish:
-    needs: [macos, windows]
+    needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -73,6 +94,8 @@ jobs:
           ## Install
           - **macOS 11+ (Apple silicon and Intel):** open `Verano-6-macOS.dmg` and drag Verano 6 to Applications. The build is not notarised yet: the first time, right-click the app and choose **Open**.
           - **Windows 10+ (x64):** unzip `Verano-6-Windows-x64.zip` and run `Verano6.exe`. If SmartScreen appears, choose **More info → Run anyway**.
+
+          - **Linux (x64, glibc 2.35+, X11 or Wayland):** extract `Verano-6-Linux-x64.tar.gz` and run `./install.sh` inside it to add Verano 6 to your applications menu, or run `./verano6` directly.
 
           Verify downloads with `SHA256SUMS.txt`.
           NOTES

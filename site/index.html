@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Verano 6 — Fast native CPM scheduling for Primavera P6 files</title>
-<meta name="description" content="Verano 6 opens Primavera P6 XER exports, schedules them with the critical path method, levels resources and saves back to XER. Native and free for macOS and Windows.">
+<meta name="description" content="Verano 6 opens Primavera P6 XER exports, schedules them with the critical path method, levels resources and saves back to XER. Native and free for macOS, Windows and Linux.">
 <meta property="og:title" content="Verano 6">
 <meta property="og:description" content="Fast, native project planning and CPM scheduling for Primavera P6 schedules.">
 <meta property="og:image" content="https://daneshselwal.github.io/verano6/img/screenshot.png">
@@ -27,14 +27,15 @@
 
 <main id="top">
 <section class="hero">
-  <p class="eyebrow">Version 0.1.0 · macOS &amp; Windows</p>
+  <p class="eyebrow">Version 0.1.0 · macOS, Windows &amp; Linux</p>
   <h1>Schedule P6 projects<br><span>at native speed.</span></h1>
   <p class="lede">Verano 6 opens Primavera P6 XER and XML exports, calculates the critical path, levels resources and saves your changes back to XER — in a single app that starts instantly. No database, no server, no Java.</p>
   <div class="cta">
     <a id="dl-primary" class="btn primary" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-macOS.dmg">Download for macOS</a>
     <a id="dl-secondary" class="btn" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Windows-x64.zip">Download for Windows</a>
+    <a id="dl-linux" class="btn" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Linux-x64.tar.gz">Download for Linux</a>
   </div>
-  <p class="fine">macOS 11+ (Apple silicon &amp; Intel) · Windows 10+ (x64) · <a href="https://github.com/DaneshSelwal/verano6/releases">All releases &amp; checksums</a></p>
+  <p class="fine">macOS 11+ (Apple silicon &amp; Intel) · Windows 10+ (x64) · Linux (x64) · <a href="https://github.com/DaneshSelwal/verano6/releases">All releases &amp; checksums</a></p>
   <figure class="shot"><img src="img/screenshot.png" alt="Verano 6 main window with a Gantt chart, WBS bands and the critical path in red"></figure>
 </section>
 
@@ -118,6 +119,7 @@
   <div class="cols2">
     <div><h3>macOS 11 or later</h3><p>Open <code>Verano-6-macOS.dmg</code> and drag <b>Verano 6</b> to Applications. Builds aren't notarised yet, so the first time, right-click the app and choose <b>Open</b>.</p></div>
     <div><h3>Windows 10 or later</h3><p>Unzip <code>Verano-6-Windows-x64.zip</code> and run <code>Verano6.exe</code>. If SmartScreen appears, choose <b>More info → Run anyway</b>.</p></div>
+    <div><h3>Linux (x64)</h3><p>Extract <code>Verano-6-Linux-x64.tar.gz</code> and run <code>./install.sh</code> in the folder to add <b>Verano 6</b> to your applications menu, or run <code>./verano6</code>. Needs glibc 2.35+ (Ubuntu 22.04 or later) with X11 or Wayland.</p></div>
   </div>
   <p class="fine">Each release includes <code>SHA256SUMS.txt</code> to verify downloads. A demo project is included.</p>
 </section>
@@ -148,6 +150,10 @@
     const a = document.getElementById('dl-primary'), b = document.getElementById('dl-secondary');
     [a.href, b.href] = [b.href, a.href];
     a.textContent = 'Download for Windows'; b.textContent = 'Download for macOS';
+  } else if (/Linux/i.test(navigator.platform || navigator.userAgent) && !/Android/i.test(navigator.userAgent)) {
+    const a = document.getElementById('dl-primary'), l = document.getElementById('dl-linux');
+    [a.href, l.href] = [l.href, a.href];
+    a.textContent = 'Download for Linux'; l.textContent = 'Download for macOS';
   }
 </script>
 </body>
