@@ -19,7 +19,8 @@
 
 ### Changed
 - A start that P6 would place at the end of one working day and the start of the next (for example a mandatory start on a Saturday) no longer shows a day of negative float.
-- Scheduling 20,000 activities takes about 35 ms (was 12 ms), for hour-level accuracy. Leveling still works in whole days.
+- Scheduling and leveling work in half hours: two half-day jobs can share a person on one day, and a leveled schedule with no overloads matches the unleveled one exactly. For 20,000 activities, scheduling takes about 35 ms (was 12 ms) and leveling about 245 ms (was 68 ms).
+- The resource histogram counts part-day work as its share of each day.
 
 ## [0.1.0] - 2026-12-04
 

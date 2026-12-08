@@ -225,7 +225,7 @@ V6_FUZZ_ROUNDS=5000 cargo test --release -p v6-xer corrupted   # damaged-file fu
 
 CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushing a `v*` tag builds the DMG and zip and publishes a GitHub release; changes under `site/` redeploy the [website](https://daneshselwal.github.io/verano6/).
 
-**Performance** (20,000 activities, Apple-silicon laptop): CPM 35 ms, leveling 68 ms, open 40 ms, save 29 ms, growing linearly with size.
+**Performance** (20,000 activities, Apple-silicon laptop): CPM 35 ms, leveling 245 ms (both in half hours), open 40 ms, save 29 ms, growing linearly with size.
 
 | Path | Contents |
 |---|---|
@@ -236,7 +236,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 
 ## Known limits and roadmap
 
-- **Time units:** scheduling works in half hours, with each calendar's working hours assumed to start at 08:00 (P6's own start and end times within the day aren't read). Dates are shown without times. Leveling works in whole days.
+- **Time units:** scheduling works in half hours, with each calendar's working hours assumed to start at 08:00 (P6's own start and end times within the day aren't read). Dates are shown without times.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
 - **Links between projects:** external (cross-project) links are not supported.
 - **Resource details:** resource-dependent activities work on their first resource's calendar; each assignment's own calendar, driving/non-driving flags, curves and time-varying limits are not used.

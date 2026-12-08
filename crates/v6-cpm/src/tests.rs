@@ -565,3 +565,46 @@ fn resource_dependent_activities_use_the_resource_calendar() {
     let cal = &s.calendars[1];
     assert!(cal.is_work_day(a.start) && cal.is_work_day(a.finish));
 }
+
+#[test]
+fn leveling_shares_a_resource_by_the_hour() {
+    use v6_core::{Assignment, Resource, ResourceKind};
+    // Two half-day jobs for one electrician fit in one day, one after the
+    // other; a third waits for the next morning.
+    let mut s = project();
+    s.resources.push(Resource {
+        id: 1,
+        code: "EL".into(),
+        name: "Electrician".into(),
+        kind: ResourceKind::Labor,
+        max_units_per_day: Some(1.0),
+        calendar: None,
+    });
+    for id in 1..=3 {
+        s.activities.push(act(id, 1));
+        s.hours.durations.insert(id, (4.0, 4.0));
+        s.assignments.push(Assignment {
+            activity: id,
+            resource: 1,
+            units_per_day: 1.0,
+        });
+    }
+    let (r, rep) = level::level(&s, &s.level).unwrap();
+    let day = |id: u64| (r.activities[&id].start, r.activities[&id].finish);
+    assert_eq!(day(1), (d("2026-01-05"), d("2026-01-05")));
+    assert_eq!(day(2), (d("2026-01-05"), d("2026-01-05")));
+    assert_eq!(day(3), (d("2026-01-06"), d("2026-01-06")));
+    assert!(rep.unresolved.is_empty());
+    // The histogram counts each half day once: one unit on Monday.
+    let u = level::usage(&s, &r);
+    assert_eq!(u[&1][&d("2026-01-05")], 1.0);
+    assert!(level::overloads(&s, &u).is_empty());
+    // Without resources to share, leveling changes nothing.
+    let mut free = s.clone();
+    free.resources[0].max_units_per_day = None;
+    let (l, _) = level::level(&free, &free.level).unwrap();
+    let plain = schedule(&free).unwrap();
+    for id in 1..=3 {
+        assert_eq!(l.activities[&id], plain.activities[&id]);
+    }
+}

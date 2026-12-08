@@ -51,20 +51,51 @@ pub struct LevelReport {
     pub finish_after: Option<NaiveDate>,
 }
 
-/// The first `dur` working days from `start`.
-fn work_days(cal: &Calendar, start: NaiveDate, dur: i64) -> Vec<NaiveDate> {
-    let dur = dur.clamp(0, v6_core::MAX_WORK_DAYS);
-    let mut days = Vec::with_capacity(dur.min(4096) as usize);
-    let mut d = start;
-    let mut guard = 0;
-    while (days.len() as i64) < dur && guard < 366 * 50 {
+/// Call `f` on each of the first `dur` working units (days, or slots in
+/// slot mode) from `start`, stopping early when it returns `false`.
+fn each_work_unit(
+    cal: &Calendar,
+    start: NaiveDate,
+    dur: i64,
+    mut f: impl FnMut(NaiveDate) -> bool,
+) -> bool {
+    let dur = dur.clamp(0, v6_core::MAX_WORK_DAYS * units_per_day(cal));
+    if let Some(sl) = cal.slots {
+        // A day at a time, visiting only its working slots.
+        let (mut day, k0) = sl.split(start);
+        let mut k = k0.max(sl.from);
+        let mut done = 0;
+        for _ in 0..366 * 50 {
+            if done >= dur {
+                break;
+            }
+            if k < sl.to && cal.is_work_day(sl.join(day, sl.from)) {
+                while k < sl.to && done < dur {
+                    if !f(sl.join(day, k)) {
+                        return false;
+                    }
+                    k += 1;
+                    done += 1;
+                }
+            }
+            day = next(day);
+            k = sl.from;
+        }
+        return true;
+    }
+    let limit = 366 * 50;
+    let (mut d, mut done, mut guard) = (start, 0, 0);
+    while done < dur && guard < limit {
         if cal.is_work_day(d) {
-            days.push(d);
+            if !f(d) {
+                return false;
+            }
+            done += 1;
         }
         d = next(d);
         guard += 1;
     }
-    days
+    true
 }
 
 /// The calendar each activity works on (see `Schedule::scheduling_calendars`).
@@ -90,10 +121,28 @@ pub fn usage(s: &Schedule, r: &ScheduleResult) -> Usage {
             continue;
         }
         let cal = cals[&a.id];
+        // Part-day work is spread over the days it touches, so two half-day
+        // jobs on one day load a resource once, not twice.
+        let share = match s.exact_duration_hours(a) {
+            Some((orig, rem)) => {
+                let hours = if a.status == Status::InProgress {
+                    rem
+                } else {
+                    orig
+                };
+                let days = cal
+                    .work_days_between(res.early_start, res.early_finish)
+                    .max(1);
+                let hpd = s.calendar_for(a).hours_per_day.max(0.01);
+                (hours / (days as f64 * hpd)).min(1.0)
+            }
+            None => 1.0,
+        };
+        let units = asg.units_per_day * share;
         let mut d = res.early_start;
         while d < res.early_finish {
             if cal.is_work_day(d) {
-                *out.entry(asg.resource).or_default().entry(d).or_default() += asg.units_per_day;
+                *out.entry(asg.resource).or_default().entry(d).or_default() += units;
             }
             d = next(d);
         }
@@ -123,7 +172,58 @@ pub fn overloads(s: &Schedule, usage: &Usage) -> Vec<Overload> {
 
 /// Schedule `s` with resource leveling.
 pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, LevelReport), CpmError> {
-    let base = schedule(s)?;
+    // Level on the same half-hour timeline the schedule is calculated on,
+    // so resources are shared by the hour and an unleveled result matches
+    // `schedule` exactly.
+    let (base, leveled, unresolved) = if crate::slots::fits(s) {
+        let (v, ctx) = crate::slots::to_slots(s);
+        let base_raw = run(&v, None, &mut |_, _, _, start, _| start)?;
+        let base = crate::slots::from_slots(s, base_raw.clone(), &ctx);
+        let (raw, unresolved) = level_on(&v, &base_raw, &base, opts)?;
+        (base, crate::slots::from_slots(s, raw, &ctx), unresolved)
+    } else {
+        let base = schedule(s)?;
+        let (leveled, unresolved) = level_on(s, &base, &base, opts)?;
+        (base, leveled, unresolved)
+    };
+
+    let cals = calendars(s);
+    let mut delayed = Vec::new();
+    for a in s
+        .activities
+        .iter()
+        .filter(|a| a.status == Status::NotStarted)
+    {
+        let (Some(b), Some(l)) = (base.activities.get(&a.id), leveled.activities.get(&a.id)) else {
+            continue;
+        };
+        if l.start > b.start {
+            delayed.push((a.id, cals[&a.id].work_days_between(b.start, l.start)));
+        }
+    }
+    let report = LevelReport {
+        delayed,
+        unresolved,
+        finish_before: Some(base.project_finish_date),
+        finish_after: Some(leveled.project_finish_date),
+    };
+    Ok((leveled, report))
+}
+
+/// Work units per day of a calendar: 1 for days, or its slots per day.
+fn units_per_day(cal: &Calendar) -> i64 {
+    cal.slots.map_or(1, |sl| (sl.to - sl.from).max(1))
+}
+
+/// Level `s` (on its own timeline, days or slots) from its unleveled result
+/// `base_raw`; `base` is the same result in days, for the priorities.
+/// Returns the leveled result and the activities that couldn't be fitted.
+fn level_on(
+    s: &Schedule,
+    base_raw: &ScheduleResult,
+    base: &ScheduleResult,
+    opts: &LevelOptions,
+) -> Result<(ScheduleResult, Vec<ActivityId>), CpmError> {
     let cals = calendars(s);
 
     let day = |d: NaiveDate| i64::from(d.num_days_from_ce());
@@ -173,7 +273,10 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
         }
     }
 
-    let mut used: Usage = HashMap::new();
+    // Units in use per resource per work unit while placing (lookups only,
+    // so a hash map).
+    type Used = HashMap<ResourceId, HashMap<NaiveDate, f64>>;
+    let mut used: Used = HashMap::new();
     let mut unresolved = Vec::new();
     let leveled = {
         let mut place =
@@ -184,15 +287,23 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
                 if dur <= 0 || a.kind.is_milestone() {
                     return start;
                 }
-                let fits_with = |used: &Usage, t: NaiveDate, factor: f64| {
-                    work_days(cal, t, dur).iter().all(|d| {
-                        dem.iter().all(|&(r, u, lim)| {
-                            used.get(&r).and_then(|m| m.get(d)).copied().unwrap_or(0.0) + u
+                // The first unit from `t` where a resource would be over its
+                // limit (times `factor`), if any.
+                let clash = |used: &Used, t: NaiveDate, factor: f64| {
+                    let mut at = None;
+                    each_work_unit(cal, t, dur, |d| {
+                        let ok = dem.iter().all(|&(r, u, lim)| {
+                            used.get(&r).and_then(|m| m.get(&d)).copied().unwrap_or(0.0) + u
                                 <= lim * factor + EPS
-                        })
-                    })
+                        });
+                        if !ok {
+                            at = Some(d);
+                        }
+                        ok
+                    });
+                    at
                 };
-                let fits = |used: &Usage, t: NaiveDate| fits_with(used, t, 1.0);
+                let fits = |used: &Used, t: NaiveDate| clash(used, t, 1.0).is_none();
                 let fixed = a.status != Status::NotStarted
                     || a.constraints.iter().any(|c| {
                         matches!(
@@ -209,26 +320,31 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
                     }
                 } else {
                     let latest = if opts.within_float {
-                        base.activities.get(&a.id).map(|r| {
-                            cal.add_work_days(r.late_start, -opts.preserve_min_float.max(0))
+                        base_raw.activities.get(&a.id).map(|r| {
+                            cal.add_work_days(
+                                r.late_start,
+                                -opts.preserve_min_float.max(0) * units_per_day(cal),
+                            )
                         })
                     } else {
                         None
                     };
                     // Earliest slot from `start` that fits with `factor`
                     // times the limits, no later than `latest`.
-                    let search = |used: &Usage, factor: f64| {
+                    let search = |used: &Used, factor: f64| {
                         let mut t = start;
-                        for _ in 0..=MAX_SHIFT_DAYS {
+                        for _ in 0..=MAX_SHIFT_DAYS as i64 * units_per_day(cal) {
                             // The float limit caps the delay; staying put is
                             // always allowed.
                             if t > start && latest.is_some_and(|l| t > l) {
                                 return None;
                             }
-                            if fits_with(used, t, factor) {
-                                return Some(t);
+                            // Any start up to a clash also covers it, so the
+                            // next candidate is just after the clash.
+                            match clash(used, t, factor) {
+                                None => return Some(t),
+                                Some(d) => t = cal.snap_start(next(d)),
                             }
-                            t = cal.snap_start(next(t));
                         }
                         None
                     };
@@ -247,11 +363,12 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
                         },
                     };
                 }
-                for d in work_days(cal, t, dur) {
+                each_work_unit(cal, t, dur, |d| {
                     for &(r, u, _) in dem {
                         *used.entry(r).or_default().entry(d).or_default() += u;
                     }
-                }
+                    true
+                });
                 t
             };
         run(s, Some(&priority), &mut place)?
@@ -280,7 +397,7 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
     for (j, b) in s.activities.iter().enumerate() {
         let (Some(db), Some(bb), Some(lb)) = (
             demand.get(&j),
-            base.activities.get(&b.id),
+            base_raw.activities.get(&b.id),
             leveled.activities.get(&b.id),
         ) else {
             continue;
@@ -330,31 +447,9 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
         r
     };
 
-    let mut delayed = Vec::new();
-    for a in s
-        .activities
-        .iter()
-        .filter(|a| a.status == Status::NotStarted)
-    {
-        let (Some(b), Some(l)) = (base.activities.get(&a.id), leveled.activities.get(&a.id)) else {
-            continue;
-        };
-        if l.early_start > b.early_start {
-            delayed.push((
-                a.id,
-                cals[&a.id].work_days_between(b.early_start, l.early_start),
-            ));
-        }
-    }
     unresolved.sort_unstable();
     unresolved.dedup();
-    let report = LevelReport {
-        delayed,
-        unresolved,
-        finish_before: Some(base.project_finish_date),
-        finish_after: Some(leveled.project_finish_date),
-    };
-    Ok((leveled, report))
+    Ok((leveled, unresolved))
 }
 
 #[cfg(test)]
