@@ -179,7 +179,8 @@ impl Calendar {
         }
     }
 
-    fn work_days_per_week(&self) -> i64 {
+    /// Working days in the weekly pattern (0–7).
+    pub fn work_days_per_week(&self) -> i64 {
         self.work_week.iter().filter(|&&w| w).count() as i64
     }
 

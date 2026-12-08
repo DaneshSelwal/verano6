@@ -134,13 +134,28 @@ pub fn apply_clndr_data(cal: &mut Calendar, data: &str) -> bool {
     true
 }
 
-/// Write a calendar back out as `clndr_data` (8:00–12:00, 13:00–17:00 days).
+/// Write a calendar back out as `clndr_data` (8-hour days as 8:00–12:00,
+/// 13:00–17:00; other lengths as one block from 8:00).
 pub fn to_clndr_data(cal: &Calendar) -> String {
-    let work = "(0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)())";
+    let h = cal.hours_per_day.clamp(0.25, 24.0);
+    let work = if (h - 8.0).abs() < 1e-9 {
+        "(0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)())".to_string()
+    } else {
+        // One block of `h` hours, from 08:00 when it fits in the day.
+        let start = if h <= 16.0 { 8.0 } else { 24.0 - h };
+        let hm = |t: f64| {
+            let m = (t * 60.0).round() as i64;
+            format!("{:02}:{:02}", m / 60 % 24, m % 60)
+        };
+        format!("(0||0(s|{}|f|{})())", hm(start), hm(start + h))
+    };
     let mut days = String::new();
     for n in 1..=7usize {
         let w = cal.work_week[(n + 5) % 7];
-        days.push_str(&format!("(0||{n}()({})) ", if w { work } else { "" }));
+        days.push_str(&format!(
+            "(0||{n}()({})) ",
+            if w { work.as_str() } else { "" }
+        ));
     }
     let epoch = NaiveDate::from_ymd_opt(1899, 12, 30).expect("valid epoch");
     let mut ex = String::new();
@@ -148,7 +163,7 @@ pub fn to_clndr_data(cal: &Calendar) -> String {
         let serial = (*date - epoch).num_days();
         ex.push_str(&format!(
             "(0||{i}(d|{serial})({})) ",
-            if w { work } else { "" }
+            if w { work.as_str() } else { "" }
         ));
     }
     format!(

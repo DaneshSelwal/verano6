@@ -1096,6 +1096,49 @@ pub fn update_xer_structure(x: &mut XerFile, s: &Schedule) {
     store_level(x, s);
     sync_structure(x, s);
     write_task_fields(x, s);
+    write_calendars(x, s);
+}
+
+/// Write edited calendars back (work week, hours per day, exceptions).
+/// Calendars that did not change keep P6's exact data, including its
+/// hour-by-hour work times.
+fn write_calendars(x: &mut XerFile, s: &Schedule) {
+    let Some(ct) = x.table_mut("CALENDAR") else {
+        return;
+    };
+    for i in 0..ct.rows.len() {
+        let row = &ct.rows[i];
+        let Some(cal) =
+            id(ct.get(row, "clndr_id")).and_then(|c| s.calendars.iter().find(|k| k.id == c))
+        else {
+            continue;
+        };
+        let mut old = Calendar::standard(cal.id);
+        old.name = ct.get(row, "clndr_name").unwrap_or("Calendar").into();
+        if let Some(h) = num(ct.get(row, "day_hr_cnt")).filter(|&h| h > 0.0) {
+            old.hours_per_day = h;
+        }
+        if let Some(data) = ct.get(row, "clndr_data") {
+            apply_clndr_data(&mut old, data);
+        }
+        if old.name != cal.name {
+            ct.set(i, "clndr_name", cal.name.clone());
+        }
+        if old.hours_per_day != cal.hours_per_day {
+            ct.set(i, "day_hr_cnt", hours(1.0, cal.hours_per_day));
+            ct.set(
+                i,
+                "week_hr_cnt",
+                hours(cal.work_days_per_week() as f64, cal.hours_per_day),
+            );
+        }
+        if old.work_week != cal.work_week
+            || old.exceptions != cal.exceptions
+            || old.hours_per_day != cal.hours_per_day
+        {
+            ct.set(i, "clndr_data", to_clndr_data(cal));
+        }
+    }
 }
 
 fn write_task_fields(x: &mut XerFile, s: &Schedule) {
@@ -1116,6 +1159,9 @@ fn write_task_fields(x: &mut XerFile, s: &Schedule) {
         set_if(tt, "task_code", a.code.clone());
         set_if(tt, "task_name", a.name.clone());
         set_if(tt, "task_type", kind_code(a.kind).into());
+        if let Some(c) = a.calendar {
+            set_if(tt, "clndr_id", c.to_string());
+        }
         set_if(
             tt,
             "wbs_id",

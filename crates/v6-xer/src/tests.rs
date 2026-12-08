@@ -498,3 +498,41 @@ fn edited_constraints_reach_the_xer() {
     let t = |f: &XerFile| f.table("TASK").unwrap().rows[0].clone();
     assert_eq!(t(&x), t(&y));
 }
+
+#[test]
+fn edited_calendars_reach_the_xer() {
+    let xer = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/v6-demo-office-fitout.xer"
+    ))
+    .unwrap();
+    let x = XerFile::parse(&xer).unwrap();
+    let mut s = load_schedule(&x).unwrap();
+    // Unedited: the CALENDAR table is untouched.
+    let mut y = x.clone();
+    update_xer_structure(&mut y, &s);
+    assert_eq!(
+        x.table("CALENDAR").unwrap().rows,
+        y.table("CALENDAR").unwrap().rows
+    );
+    let c = &mut s.calendars[0];
+    c.work_week[5] = true; // Saturdays
+    c.hours_per_day = 10.0;
+    c.name = "Six-day".into();
+    let hol = NaiveDate::from_ymd_opt(2026, 2, 16).unwrap();
+    c.exceptions.insert(hol, false);
+    let want = c.clone();
+    let a = s.activities[1].id;
+    let other = s.calendars.get(1).map(|c| c.id);
+    if let Some(o) = other {
+        s.activities[1].calendar = Some(o);
+    }
+    update_xer_structure(&mut y, &s);
+    let back = load_schedule(&XerFile::parse(&y.to_bytes()).unwrap()).unwrap();
+    let got = back.calendars.iter().find(|c| c.id == want.id).unwrap();
+    assert_eq!(got, &want);
+    assert_eq!(
+        back.activity(a).unwrap().calendar,
+        s.activity(a).unwrap().calendar
+    );
+}

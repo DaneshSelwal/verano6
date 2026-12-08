@@ -2,7 +2,7 @@ use crate::doc::{Doc, NO_WBS, QuickFilter};
 use crate::gantt::{self, Action, GanttView};
 use crate::sample::sample_schedule;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +49,10 @@ pub struct V6App {
     bottom: BottomTab,
     selected_resource: Option<ResourceId>,
     show_options: bool,
+    show_calendars: bool,
+    /// Calendar shown in the Calendars window, and the date being typed.
+    cal_sel: Option<v6_core::CalendarId>,
+    cal_date: String,
     show_level: bool,
     thresholds: Thresholds,
     pick: Option<PickProject>,
@@ -103,6 +107,9 @@ impl V6App {
             bottom: BottomTab::Hidden,
             selected_resource: None,
             show_options: false,
+            show_calendars: false,
+            cal_sel: None,
+            cal_date: String::new(),
             show_level: false,
             thresholds: Thresholds::default(),
             pick: None,
@@ -141,6 +148,7 @@ impl V6App {
         }
         match launch.window.as_deref() {
             Some("options") => app.show_options = true,
+            Some("calendars") => app.show_calendars = true,
             Some("level") => app.show_level = true,
             Some("checks") => app.show_checks = true,
             _ => {}
@@ -756,6 +764,13 @@ impl V6App {
                     self.show_options = true;
                 }
                 if ui
+                    .add_enabled(has, egui::Button::new("Calendars…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_calendars = true;
+                }
+                if ui
                     .add_enabled(has, egui::Button::new("Leveling options…"))
                     .clicked()
                 {
@@ -1098,6 +1113,33 @@ impl V6App {
                                 ui.label("Status");
                                 ui.label(a.status.label());
                                 ui.end_row();
+                                if !doc.schedule.calendars.is_empty() {
+                                    ui.label("Calendar");
+                                    let cals = &doc.schedule.calendars;
+                                    let current = a
+                                        .calendar
+                                        .or(doc.schedule.project.default_calendar)
+                                        .and_then(|c| cals.iter().find(|k| k.id == c))
+                                        .map_or("—", |c| c.name.as_str());
+                                    egui::ComboBox::from_id_salt("act_cal")
+                                        .selected_text(current)
+                                        .show_ui(ui, |ui| {
+                                            for c in cals {
+                                                if ui
+                                                    .selectable_label(
+                                                        a.calendar == Some(c.id),
+                                                        &c.name,
+                                                    )
+                                                    .clicked()
+                                                    && a.calendar != Some(c.id)
+                                                {
+                                                    a.calendar = Some(c.id);
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
                                 ui.label("Original duration");
                                 let enabled =
                                     !a.kind.is_milestone() && a.status == Status::NotStarted;
@@ -1697,6 +1739,168 @@ impl V6App {
         }
     }
 
+    /// Project → Calendars: edit work weeks, hours per day and exceptions.
+    fn calendars_window(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !self.show_calendars {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        let cals = &mut doc.schedule.calendars;
+        if !self.cal_sel.is_some_and(|c| cals.iter().any(|k| k.id == c)) {
+            self.cal_sel = doc
+                .schedule
+                .project
+                .default_calendar
+                .filter(|c| cals.iter().any(|k| k.id == *c))
+                .or(cals.first().map(|c| c.id));
+        }
+        let used: HashMap<v6_core::CalendarId, usize> =
+            doc.schedule
+                .activities
+                .iter()
+                .fold(HashMap::new(), |mut m, a| {
+                    if let Some(c) = a.calendar.or(doc.schedule.project.default_calendar) {
+                        *m.entry(c).or_default() += 1;
+                    }
+                    m
+                });
+        egui::Window::new("Calendars")
+            .open(&mut open)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                if cals.is_empty() {
+                    ui.label("This project has no calendars.");
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Calendar");
+                    let name = cals
+                        .iter()
+                        .find(|c| Some(c.id) == self.cal_sel)
+                        .map_or(String::new(), |c| c.name.clone());
+                    egui::ComboBox::from_id_salt("cal_pick")
+                        .selected_text(name)
+                        .width(240.0)
+                        .show_ui(ui, |ui| {
+                            for c in cals.iter() {
+                                ui.selectable_value(&mut self.cal_sel, Some(c.id), &c.name);
+                            }
+                        });
+                });
+                let Some(cal) = cals.iter_mut().find(|c| Some(c.id) == self.cal_sel) else {
+                    return;
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Used by {} activities{}",
+                        used.get(&cal.id).copied().unwrap_or(0),
+                        if doc.schedule.project.default_calendar == Some(cal.id) {
+                            " · project default"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .weak(),
+                );
+                ui.separator();
+                egui::Grid::new("cal_grid")
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Name");
+                        changed |= ui.text_edit_singleline(&mut cal.name).changed();
+                        ui.end_row();
+                        ui.label("Work week");
+                        ui.horizontal(|ui| {
+                            for (i, d) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                                .iter()
+                                .enumerate()
+                            {
+                                changed |= ui.checkbox(&mut cal.work_week[i], *d).changed();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Hours per day");
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut cal.hours_per_day)
+                                    .range(0.5..=24.0)
+                                    .speed(0.25)
+                                    .suffix(" h"),
+                            )
+                            .changed();
+                        ui.end_row();
+                    });
+                ui.separator();
+                ui.strong("Exceptions");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cal_date)
+                            .desired_width(110.0)
+                            .hint_text("dd-Mon-yyyy"),
+                    );
+                    let date = parse_date(&self.cal_date);
+                    if ui
+                        .add_enabled(date.is_some(), egui::Button::new("Add holiday"))
+                        .clicked()
+                        && let Some(d) = date
+                    {
+                        cal.exceptions.insert(d, false);
+                        changed = true;
+                    }
+                    if ui
+                        .add_enabled(date.is_some(), egui::Button::new("Add work day"))
+                        .clicked()
+                        && let Some(d) = date
+                    {
+                        cal.exceptions.insert(d, true);
+                        changed = true;
+                    }
+                });
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("cal_ex").striped(true).show(ui, |ui| {
+                            for (d, w) in cal.exceptions.iter_mut() {
+                                ui.label(d.format("%a %d-%b-%Y").to_string());
+                                let label = if *w { "Work day" } else { "Holiday" };
+                                if ui.button(label).on_hover_text("Click to switch").clicked() {
+                                    *w = !*w;
+                                    changed = true;
+                                }
+                                if ui.small_button("🗑").clicked() {
+                                    remove = Some(*d);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        if cal.exceptions.is_empty() {
+                            ui.label(RichText::new("No holidays or extra work days.").weak());
+                        }
+                    });
+                if let Some(d) = remove {
+                    cal.exceptions.remove(&d);
+                    changed = true;
+                }
+                if !cal.work_week.iter().any(|&w| w) && !cal.exceptions.values().any(|&w| w) {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "This calendar has no working days.",
+                    );
+                }
+            });
+        self.show_calendars = open;
+        if changed {
+            if let Some(doc) = self.doc.as_mut() {
+                doc.dirty = true;
+            }
+            self.recalc();
+        }
+    }
+
     fn level_window(&mut self, ctx: &egui::Context) {
         let Some(doc) = self.doc.as_mut() else { return };
         let mut open = self.show_level;
@@ -2006,6 +2210,7 @@ impl eframe::App for V6App {
         self.compare_window(&ctx);
         self.checks_window(&ctx);
         self.options_window(&ctx);
+        self.calendars_window(&ctx);
         self.level_window(&ctx);
         self.pick_window(&ctx);
         self.confirm_window(&ctx);
