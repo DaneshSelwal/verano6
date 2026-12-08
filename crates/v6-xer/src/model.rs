@@ -968,6 +968,7 @@ fn load_resources(x: &XerFile, s: &mut Schedule, hpd: &HashMap<u64, f64>, defaul
             name: rt.get(r, "rsrc_name").unwrap_or("").into(),
             kind,
             max_units_per_day: max.filter(|&m| m > 0.0),
+            calendar: id(rt.get(r, "clndr_id")),
         });
     }
 
@@ -1612,7 +1613,13 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
     // Resources: units are "how many at once" (P6's quantity per hour).
     let mut rsrc = Table::new(
         "RSRC",
-        &["rsrc_id", "rsrc_short_name", "rsrc_name", "rsrc_type"],
+        &[
+            "rsrc_id",
+            "rsrc_short_name",
+            "rsrc_name",
+            "rsrc_type",
+            "clndr_id",
+        ],
     );
     let mut rate = Table::new(
         "RSRCRATE",
@@ -1624,6 +1631,7 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
             r.code.clone(),
             r.name.clone(),
             resource_kind_code(r.kind).into(),
+            r.calendar.map(|c| c.to_string()).unwrap_or_default(),
         ]);
         if let Some(m) = r.max_units_per_day {
             rate.rows.push(vec![

@@ -763,7 +763,17 @@ pub fn resource_panel(
                             } else {
                                 RichText::new(label)
                             };
-                            if ui.selectable_label(*selected == Some(r.id), text).clicked() {
+                            let cal = r
+                                .calendar
+                                .and_then(|c| doc.schedule.calendars.iter().find(|k| k.id == c))
+                                .map_or("the activities' own calendars".to_string(), |c| {
+                                    format!("{} (for resource-dependent activities)", c.name)
+                                });
+                            if ui
+                                .selectable_label(*selected == Some(r.id), text)
+                                .on_hover_text(format!("Calendar: {cal}"))
+                                .clicked()
+                            {
                                 *selected = Some(r.id);
                             }
                             ui.label(r.kind.label());

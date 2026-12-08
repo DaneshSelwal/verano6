@@ -67,10 +67,20 @@ fn work_days(cal: &Calendar, start: NaiveDate, dur: i64) -> Vec<NaiveDate> {
     days
 }
 
+/// The calendar each activity works on (see `Schedule::scheduling_calendars`).
+fn calendars(s: &Schedule) -> HashMap<ActivityId, &Calendar> {
+    s.activities
+        .iter()
+        .map(|a| a.id)
+        .zip(s.scheduling_calendars())
+        .collect()
+}
+
 /// Daily usage of every resource for a calculated schedule.
 pub fn usage(s: &Schedule, r: &ScheduleResult) -> Usage {
     let mut out: Usage = HashMap::new();
     let by_id: HashMap<ActivityId, &Activity> = s.activities.iter().map(|a| (a.id, a)).collect();
+    let cals = calendars(s);
     for asg in &s.assignments {
         let (Some(&a), Some(res)) = (by_id.get(&asg.activity), r.activities.get(&asg.activity))
         else {
@@ -79,7 +89,7 @@ pub fn usage(s: &Schedule, r: &ScheduleResult) -> Usage {
         if a.kind.is_milestone() || asg.units_per_day <= 0.0 {
             continue;
         }
-        let cal = s.calendar_for(a);
+        let cal = cals[&a.id];
         let mut d = res.early_start;
         while d < res.early_finish {
             if cal.is_work_day(d) {
@@ -114,6 +124,7 @@ pub fn overloads(s: &Schedule, usage: &Usage) -> Vec<Overload> {
 /// Schedule `s` with resource leveling.
 pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, LevelReport), CpmError> {
     let base = schedule(s)?;
+    let cals = calendars(s);
 
     let day = |d: NaiveDate| i64::from(d.num_days_from_ce());
     let priority: HashMap<ActivityId, Priority> = s
@@ -277,7 +288,7 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
         if b.status != Status::NotStarted || lb.early_start <= bb.early_start {
             continue;
         }
-        let cal = s.calendar_for(b);
+        let cal = cals[&b.id];
         // Finishes that snap forward to b's start lie in [snap_finish(start), start].
         let window = cal.snap_finish(lb.early_start)..=lb.early_start;
         let mut freed: BTreeSet<usize> = BTreeSet::new();
@@ -331,8 +342,7 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
         if l.early_start > b.early_start {
             delayed.push((
                 a.id,
-                s.calendar_for(a)
-                    .work_days_between(b.early_start, l.early_start),
+                cals[&a.id].work_days_between(b.early_start, l.early_start),
             ));
         }
     }
@@ -371,6 +381,7 @@ mod tests {
             name: "Crew".into(),
             kind,
             max_units_per_day: max,
+            calendar: None,
         });
         s
     }
@@ -547,6 +558,7 @@ mod tests {
             name: "Other".into(),
             kind: ResourceKind::Labor,
             max_units_per_day: Some(1.0),
+            calendar: None,
         });
         // A has float; B is held to Wednesday and drives the finish.
         let mut b = Activity::new(2, "B", "Held", 5);

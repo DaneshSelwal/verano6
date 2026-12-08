@@ -94,10 +94,13 @@ pub(crate) fn to_slots(s: &Schedule) -> (Schedule, Ctx) {
 
     let width_for = |a: &v6_core::Activity| width_of(s.calendar_for(a));
     let mut width = HashMap::with_capacity(s.activities.len());
-    for (a, src) in v.activities.iter_mut().zip(&s.activities) {
+    // Durations are hours on the activity's own calendar (as P6 stores
+    // them), worked on the calendar it is scheduled on.
+    let sched = s.scheduling_calendars();
+    for ((a, src), cal) in v.activities.iter_mut().zip(&s.activities).zip(sched) {
         let w = width_for(src);
         width.insert(a.id, w);
-        let from = slots_for(s.calendar_for(src)).from;
+        let from = slots_for(cal).from;
         // A start date means the start of work that day.
         let at_work = |d: NaiveDate| if d < e { d } else { sl.join(d, from) };
         let (orig, rem) = match s.exact_duration_hours(src) {

@@ -67,6 +67,7 @@ fn build(n: usize) -> Schedule {
             name: format!("Crew {r}"),
             kind: ResourceKind::Labor,
             max_units_per_day: Some(3.0),
+            calendar: None,
         });
     }
     let mut rng = Lcg(42);

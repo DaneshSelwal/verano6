@@ -150,6 +150,7 @@ fn resources_round_trip() {
         name: "Carpenters".into(),
         kind: ResourceKind::Labor,
         max_units_per_day: Some(4.0),
+        calendar: Some(s.calendars[0].id),
     });
     s.resources.push(Resource {
         id: 51,
@@ -157,6 +158,7 @@ fn resources_round_trip() {
         name: "Concrete".into(),
         kind: ResourceKind::Material,
         max_units_per_day: None,
+        calendar: None,
     });
     s.assignments.push(Assignment {
         activity: 2,

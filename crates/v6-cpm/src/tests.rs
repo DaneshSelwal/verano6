@@ -517,3 +517,51 @@ fn multiple_float_paths() {
     assert_eq!(p.len(), 3);
     assert_eq!((p[&1], p[&4], p[&2]), ((1, 1), (1, 2), (2, 1)));
 }
+
+#[test]
+fn resource_dependent_activities_use_the_resource_calendar() {
+    use v6_core::{Assignment, Resource, ResourceKind};
+    let mut s = project();
+    let mut four_day = Calendar::standard(7);
+    four_day.name = "Mon–Thu".into();
+    four_day.work_week[4] = false; // no Fridays
+    s.calendars = vec![Calendar::standard(1), four_day];
+    s.project.default_calendar = Some(1);
+    s.resources.push(Resource {
+        id: 1,
+        code: "CREW".into(),
+        name: "Crew".into(),
+        kind: ResourceKind::Labor,
+        max_units_per_day: Some(1.0),
+        calendar: Some(7),
+    });
+    let mut a = act(1, 5);
+    a.kind = ActivityKind::ResourceDependent;
+    let b = act(2, 5); // task dependent: keeps the project calendar
+    s.activities.extend([a, b]);
+    for id in [1, 2] {
+        s.assignments.push(Assignment {
+            activity: id,
+            resource: 1,
+            units_per_day: 1.0,
+        });
+    }
+    let r = schedule(&s).unwrap();
+    // Mon 5 – Thu 8, then Mon 12.
+    assert_eq!(r.activities[&1].finish, d("2026-01-12"));
+    assert_eq!(r.activities[&2].finish, d("2026-01-09"));
+    let u = level::usage(&s, &r);
+    let crew = &u[&1];
+    assert_eq!(crew.get(&d("2026-01-09")), Some(&1.0)); // only B on Friday
+    assert_eq!(crew.get(&d("2026-01-12")), Some(&1.0)); // only A on Monday
+    assert_eq!(crew.get(&d("2026-01-05")), Some(&2.0));
+    // Leveling keeps A on the crew's days.
+    let (l, _) = level::level(&s, &s.level).unwrap();
+    for id in [1, 2] {
+        let x = &l.activities[&id];
+        assert!(x.start >= d("2026-01-05"));
+    }
+    let a = &l.activities[&1];
+    let cal = &s.calendars[1];
+    assert!(cal.is_work_day(a.start) && cal.is_work_day(a.finish));
+}

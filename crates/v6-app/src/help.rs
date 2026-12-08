@@ -87,6 +87,7 @@ pub const TOPICS: &[Topic] = &[
             "• Resource usage (toolbar or View menu) shows a histogram for the selected resource, with days over its limit in red.",
             "• Project → Leveling options… sets the priorities (by early start, float, ID and so on), which resources to level, and whether to level within float.",
             "• Tools → Level resources delays work until resources are free; Remove leveling puts the schedule back.",
+            "• A resource-dependent activity works on its resource's calendar (as in P6); other activities use their own calendar. Hover over a resource in Resource usage to see its calendar.",
             "Set a baseline before leveling to see how much each activity moves.",
         ],
     },

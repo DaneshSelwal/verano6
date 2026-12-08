@@ -288,7 +288,7 @@ pub(crate) fn run(
         return Err(CpmError::Loop(looped));
     }
 
-    let cals: Vec<&Calendar> = s.activities.iter().map(|a| s.calendar_for(a)).collect();
+    let cals: Vec<&Calendar> = s.scheduling_calendars();
     let project_cal = s.default_calendar();
     let every_day = Calendar {
         id: u64::MAX,

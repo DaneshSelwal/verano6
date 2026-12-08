@@ -239,7 +239,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 - **Time units:** scheduling works in half hours, with each calendar's working hours assumed to start at 08:00 (P6's own start and end times within the day aren't read). Dates are shown without times. Leveling works in whole days.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
 - **Links between projects:** external (cross-project) links are not supported.
-- **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.
+- **Resource details:** resource-dependent activities work on their first resource's calendar; each assignment's own calendar, driving/non-driving flags, curves and time-varying limits are not used.
 - **Leveling priority:** there's no activity priority field to sort on yet.
 - **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
 - **File formats:** P6 XML is read but not written (saving creates an XER). New XER files created in V6 haven't yet been tested importing into P6.

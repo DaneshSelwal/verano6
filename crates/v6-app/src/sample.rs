@@ -176,6 +176,7 @@ pub fn sample_schedule() -> Schedule {
             name: name.into(),
             kind,
             max_units_per_day: max,
+            calendar: None,
         });
     }
     let assignments: [(u64, u64, f64); 21] = [

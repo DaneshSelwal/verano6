@@ -10,6 +10,7 @@ pub mod calendar;
 
 pub use calendar::Calendar;
 use chrono::NaiveDate;
+use std::collections::HashMap;
 
 pub type ActivityId = u64;
 
@@ -530,6 +531,9 @@ pub struct Resource {
     pub kind: ResourceKind,
     /// Most units available per working day. `None` = unlimited.
     pub max_units_per_day: Option<f64>,
+    /// The resource's own calendar. Resource-dependent activities are
+    /// scheduled on it.
+    pub calendar: Option<CalendarId>,
 }
 
 impl Resource {
@@ -639,6 +643,40 @@ impl Schedule {
             .or_else(|| find(self.project.default_calendar))
             .or_else(|| self.calendars.first())
             .unwrap_or_else(|| STANDARD.get_or_init(|| Calendar::standard(0)))
+    }
+
+    /// The calendar each activity is scheduled on, in `activities` order:
+    /// its own (see [`Schedule::calendar_for`]), except that a
+    /// resource-dependent activity works on the calendar of its first
+    /// assigned resource that has one, as in P6.
+    pub fn scheduling_calendars(&self) -> Vec<&Calendar> {
+        let mut by_resource: HashMap<ActivityId, CalendarId> = HashMap::new();
+        if self
+            .activities
+            .iter()
+            .any(|a| a.kind == ActivityKind::ResourceDependent)
+        {
+            let cal_of: HashMap<ResourceId, CalendarId> = self
+                .resources
+                .iter()
+                .filter_map(|r| Some((r.id, r.calendar?)))
+                .collect();
+            for asg in &self.assignments {
+                if let Some(&c) = cal_of.get(&asg.resource) {
+                    by_resource.entry(asg.activity).or_insert(c);
+                }
+            }
+        }
+        self.activities
+            .iter()
+            .map(|a| {
+                by_resource
+                    .get(&a.id)
+                    .filter(|_| a.kind == ActivityKind::ResourceDependent)
+                    .and_then(|c| self.calendars.iter().find(|k| k.id == *c))
+                    .unwrap_or_else(|| self.calendar_for(a))
+            })
+            .collect()
     }
 
     /// The project's default calendar (see [`Schedule::calendar_for`]).
