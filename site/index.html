@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verano 6 — Fast native CPM scheduling for Primavera P6 files</title>
+<meta name="description" content="Verano 6 opens Primavera P6 XER exports, schedules them with the critical path method, levels resources and saves back to XER. Native and free for macOS and Windows.">
+<meta property="og:title" content="Verano 6">
+<meta property="og:description" content="Fast, native project planning and CPM scheduling for Primavera P6 schedules.">
+<meta property="og:image" content="https://daneshselwal.github.io/verano6/img/screenshot.png">
+<meta property="og:url" content="https://daneshselwal.github.io/verano6/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="#top"><img src="img/icon.png" alt="" width="32" height="32"> Verano 6</a>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#guide">How to use</a>
+    <a href="#performance">Performance</a>
+    <a href="#faq">FAQ</a>
+    <a href="https://github.com/DaneshSelwal/verano6">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+<section class="hero">
+  <p class="eyebrow">Version 0.1.0 · macOS &amp; Windows</p>
+  <h1>Schedule P6 projects<br><span>at native speed.</span></h1>
+  <p class="lede">Verano 6 opens Primavera P6 XER exports, calculates the critical path, levels resources and saves your changes back to XER — in a single app that starts instantly. No database, no server, no Java.</p>
+  <div class="cta">
+    <a id="dl-primary" class="btn primary" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-macOS.dmg">Download for macOS</a>
+    <a id="dl-secondary" class="btn" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Windows-x64.zip">Download for Windows</a>
+  </div>
+  <p class="fine">macOS 11+ (Apple silicon &amp; Intel) · Windows 10+ (x64) · <a href="https://github.com/DaneshSelwal/verano6/releases">All releases &amp; checksums</a></p>
+  <figure class="shot"><img src="img/screenshot.png" alt="Verano 6 main window with a Gantt chart, WBS bands and the critical path in red"></figure>
+</section>
+
+<section id="about" class="band">
+  <h2>What is Verano 6?</h2>
+  <div class="cols3">
+    <div><h3>A P6-compatible planner</h3><p>It reads and writes the XER files Primavera P6 exports. Tables and fields it doesn't use are kept exactly as they were, so files can go back into P6.</p></div>
+    <div><h3>Results you can check</h3><p>Every P6 export stores P6's own dates. Verano 6 recalculates and shows, activity by activity, where its answer differs.</p></div>
+    <div><h3>Familiar layout</h3><p>File, Edit, View, Project and Tools menus, an Activities table with WBS bands, a Gantt chart with critical bars in red, and a details pane.</p></div>
+  </div>
+</section>
+
+<section id="features">
+  <h2>Features</h2>
+  <div class="grid">
+    <article><h3>CPM engine</h3><p>Forward and backward passes with FS, SS, FF and SF links and lags, work calendars and holidays, constraints, total and free float, longest path, level-of-effort and WBS-summary activities. Loops are detected and named.</p></article>
+    <article><h3>Progress</h3><p>Data date, actual dates, remaining durations, retained logic or progress override, expected finish and suspend/resume.</p></article>
+    <article><h3>Resources &amp; leveling</h3><p>Resource usage histogram with overloaded days in red, and leveling with P6-style priorities, level-within-float and over-allocation allowance.</p></article>
+    <article><h3>Editing</h3><p>Add and delete activities, edit IDs, names, types and durations, assign predecessors and successors and change their type and lag.</p></article>
+    <article><h3>Filters &amp; checks</h3><p>Critical, milestones, status, negative float and 4-week look-ahead filters; search; and schedule health checks that jump to failing activities.</p></article>
+    <article><h3>Safe files</h3><p>Multi-project XER files, drag-and-drop, atomic saves that never leave a half-written file, and damaged files that never crash the app.</p></article>
+  </div>
+  <div class="pair">
+    <figure><img src="img/leveling.png" alt="Resource usage histogram after leveling"><figcaption>Resource usage after leveling</figcaption></figure>
+    <figure><img src="img/filter.png" alt="Activities filtered to the critical path"><figcaption>Critical-path filter</figcaption></figure>
+  </div>
+</section>
+
+<section id="guide" class="band">
+  <h2>How to use it</h2>
+  <ol class="steps">
+    <li><h3>Open a schedule</h3><p>Choose <b>File → Open XER…</b>, drop an <code>.xer</code> file on the window, or pick <b>Open demo project</b>. If the file holds several projects, choose one — you can switch later under <b>Project → Projects in this file</b>.</p></li>
+    <li><h3>Schedule</h3><p>Press <kbd>F9</kbd>. The status bar shows the finish date, the number of critical activities and any resource overloads. Adjust calculation rules in <b>Project → Schedule options</b>.</p></li>
+    <li><h3>Review and filter</h3><p>Use the filter bar for Critical, Milestones, Negative Float or a 4-week look-ahead, or type an ID or name to search. Click any activity to see its details, links and float.</p></li>
+    <li><h3>Edit and link</h3><p>Add an activity with <kbd>Insert</kbd> or <kbd>⌘N</kbd>; delete with <kbd>Delete</kbd>. In the details pane, change durations or assign predecessors and successors — the schedule recalculates as you type.</p></li>
+    <li><h3>Level resources</h3><p>Open <b>Resource usage</b> to see overloads, set priorities in <b>Project → Leveling options</b>, then <b>Tools → Level resources</b>.</p></li>
+    <li><h3>Check against P6</h3><p><b>Tools → Compare with P6 dates</b> lists every activity where the result differs from the dates stored in the file. <b>Tools → Check schedule</b> runs health checks.</p></li>
+    <li><h3>Save</h3><p><b>File → Save</b> writes your changes back into the same XER, or <b>Save as XER…</b> to a new file. Only what changed is rewritten.</p></li>
+  </ol>
+  <figure class="shot small"><img src="img/checks.png" alt="Schedule check window"></figure>
+</section>
+
+<section id="shortcuts">
+  <h2>Keyboard shortcuts</h2>
+  <table>
+    <thead><tr><th>Action</th><th>Windows</th><th>macOS</th></tr></thead>
+    <tbody>
+      <tr><td>Open XER</td><td>Ctrl+O</td><td>⌘O</td></tr>
+      <tr><td>Save</td><td>Ctrl+S</td><td>⌘S</td></tr>
+      <tr><td>Schedule</td><td>F9</td><td>F9</td></tr>
+      <tr><td>Add activity</td><td>Insert or Ctrl+N</td><td>⌘N</td></tr>
+      <tr><td>Delete activity</td><td>Delete</td><td>Delete (⌫)</td></tr>
+      <tr><td>Zoom timeline</td><td>Ctrl + scroll</td><td>⌘ + scroll</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="performance" class="band">
+  <h2>Accuracy &amp; performance</h2>
+  <div class="stats">
+    <div><b>9 / 12</b><span>projects match P6's early, late and float dates exactly on a public 12-project training export</span></div>
+    <div><b>12 ms</b><span>to schedule 20,000 activities</span></div>
+    <div><b>68 ms</b><span>to level 20,000 activities</span></div>
+    <div><b>20,000</b><span>randomly damaged files opened without a crash</span></div>
+  </div>
+  <p class="fine">Measured on an Apple-silicon laptop. Time grows linearly with project size. Known differences from P6 come from part-day durations and unlinked milestones — see the <a href="https://github.com/DaneshSelwal/verano6#known-limits-and-roadmap">known limits</a>.</p>
+</section>
+
+<section id="install">
+  <h2>Install</h2>
+  <div class="cols2">
+    <div><h3>macOS 11 or later</h3><p>Open <code>Verano-6-macOS.dmg</code> and drag <b>Verano 6</b> to Applications. Builds aren't notarised yet, so the first time, right-click the app and choose <b>Open</b>.</p></div>
+    <div><h3>Windows 10 or later</h3><p>Unzip <code>Verano-6-Windows-x64.zip</code> and run <code>Verano6.exe</code>. If SmartScreen appears, choose <b>More info → Run anyway</b>.</p></div>
+  </div>
+  <p class="fine">Each release includes <code>SHA256SUMS.txt</code> to verify downloads. A demo project is included.</p>
+</section>
+
+<section id="faq" class="band">
+  <h2>FAQ</h2>
+  <details><summary>Do I need Primavera P6?</summary><p>No. Verano 6 works on XER files on its own. You only need P6 if you want to export from it or import files back into it.</p></details>
+  <details><summary>Will saving damage my P6 file?</summary><p>Verano 6 rewrites only what you changed and keeps every other table and value as P6 wrote it. Saves are atomic. Keep a backup of important files all the same — new files created in Verano 6 haven't yet been tested importing into P6.</p></details>
+  <details><summary>Does it read P6 XML?</summary><p>Not yet; only XER. XML import is on the roadmap, with baselines, activity codes and editable calendars.</p></details>
+  <details><summary>Does it send my data anywhere?</summary><p>No. It runs entirely offline and has no accounts or telemetry.</p></details>
+  <details><summary>Why does macOS or Windows warn me?</summary><p>Release builds aren't code-signed yet. Signed builds are planned.</p></details>
+</section>
+
+<section id="legal">
+  <h2>About</h2>
+  <p>Verano 6 is built in Rust from public knowledge only: textbook CPM scheduling, the documented XER format and Oracle's public P6 help. It contains no Oracle code and was not built by decompiling or reverse engineering P6.</p>
+  <p class="fine">Verano 6 is an independent project, not affiliated with, endorsed by or sponsored by Oracle. Oracle, Primavera and P6 are trademarks of Oracle and/or its affiliates, used only to describe file compatibility. © Danesh Selwal.</p>
+</section>
+</main>
+
+<footer><a href="https://github.com/DaneshSelwal/verano6">Source</a> · <a href="https://github.com/DaneshSelwal/verano6/releases">Releases</a> · <a href="https://github.com/DaneshSelwal/verano6/blob/main/CHANGELOG.md">Changelog</a></footer>
+
+<script>
+  // Put the visitor's own platform first.
+  if (/Win/i.test(navigator.platform || navigator.userAgent)) {
+    const a = document.getElementById('dl-primary'), b = document.getElementById('dl-secondary');
+    [a.href, b.href] = [b.href, a.href];
+    a.textContent = 'Download for Windows'; b.textContent = 'Download for macOS';
+  }
+</script>
+</body>
+</html>

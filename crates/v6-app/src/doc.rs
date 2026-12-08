@@ -98,6 +98,36 @@ pub struct Doc {
     pub filter: Filter,
     /// Activities shown / total after the filter.
     pub shown: usize,
+    /// Position of each activity in `schedule.activities` (rebuilt with the rows).
+    index: HashMap<ActivityId, usize>,
+    /// Left end of the timeline (a week before the earliest date).
+    pub origin: NaiveDate,
+    /// Counts recalculations, so views can cache work per schedule state.
+    pub generation: u64,
+    /// Projects with activities in the source XER file.
+    pub projects_in_file: usize,
+}
+
+/// Write a file so that it is never left half-written: write a temporary
+/// file next to it, flush it to disk, then rename it over the original.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "schedule.xer".into());
+    let tmp = path.with_file_name(format!(".{name}.v6-saving"));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Pseudo WBS id for activities without a (known) WBS node.
@@ -120,9 +150,36 @@ impl Doc {
             overloads: vec![],
             filter: Filter::default(),
             shown: 0,
+            index: HashMap::new(),
+            origin: NaiveDate::MIN,
+            generation: 0,
+            projects_in_file: 0,
         };
+        d.projects_in_file = d
+            .xer
+            .as_ref()
+            .map(|x| {
+                v6_xer::project_list(x)
+                    .iter()
+                    .filter(|(_, _, n)| *n > 0)
+                    .count()
+            })
+            .unwrap_or(0);
         d.recalc(&HashSet::new());
         d
+    }
+
+    /// The activity with this id (constant time).
+    pub fn activity(&self, id: ActivityId) -> Option<&Activity> {
+        match self
+            .index
+            .get(&id)
+            .and_then(|&i| self.schedule.activities.get(i))
+        {
+            Some(a) if a.id == id => Some(a),
+            // Activities changed since the index was built.
+            _ => self.schedule.activity(id),
+        }
     }
 
     pub fn recalc(&mut self, collapsed: &HashSet<WbsId>) {
@@ -151,6 +208,23 @@ impl Doc {
             Ok(r) => v6_cpm::compare::compare(&self.schedule, r),
             Err(_) => Comparison::default(),
         };
+        let dd = self.schedule.project.data_date;
+        let first = self
+            .result
+            .as_ref()
+            .ok()
+            .and_then(|r| {
+                r.activities
+                    .values()
+                    .map(|a| a.early_start.min(a.start))
+                    .min()
+            })
+            .unwrap_or(dd)
+            .min(dd);
+        self.origin = first
+            .checked_sub_days(chrono::Days::new(7))
+            .unwrap_or(first);
+        self.generation += 1;
         self.rebuild_rows(collapsed);
     }
 
@@ -345,6 +419,12 @@ impl Doc {
         }
 
         self.shown = acts.values().map(Vec::len).sum();
+        self.index = s
+            .activities
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id, i))
+            .collect();
         self.row_of = rows
             .iter()
             .enumerate()
@@ -401,7 +481,8 @@ impl Doc {
             (p.to_string(), d.to_string())
         };
         let (prefix, digits) = like.map(split).unwrap_or(("A".into(), "1000".into()));
-        let width = digits.len().max(4);
+        // Keep the zero-padding of the activity it follows ("A0100" → "A0110").
+        let width = if digits.is_empty() { 4 } else { digits.len() };
         let max = self
             .schedule
             .activities
@@ -501,5 +582,27 @@ mod tests {
             format!("D{}", max + 10)
         );
         assert_eq!(d.next_activity_code(Some("X")), "X1000");
+        // Numbering keeps the padding of the activity it follows.
+        d.schedule
+            .activities
+            .push(Activity::new(9001, "Q1", "Q", 1));
+        d.schedule
+            .activities
+            .push(Activity::new(9002, "R0005", "R", 1));
+        assert_eq!(d.next_activity_code(Some("Q1")), "Q11");
+        assert_eq!(d.next_activity_code(Some("R0005")), "R0015");
+    }
+
+    #[test]
+    fn saving_replaces_the_file_in_one_step() {
+        let dir = std::env::temp_dir().join(format!("v6-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plan.xer");
+        std::fs::write(&path, b"old").unwrap();
+        write_atomic(&path, b"new contents").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new contents");
+        // No temporary file is left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

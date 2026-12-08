@@ -7,6 +7,7 @@
 //! that fail it and compares the share with a target percentage.
 
 use crate::ScheduleResult;
+use std::collections::HashSet;
 use v6_core::{ActivityKind, ConstraintKind, RelType, Schedule, Status};
 
 /// What a check counts.
@@ -98,8 +99,11 @@ pub fn check_schedule(s: &Schedule, r: &ScheduleResult, t: Thresholds) -> Vec<Ch
                 )
         })
         .collect();
-    let has_pred = |id| s.relationships.iter().any(|r| r.successor == id);
-    let has_succ = |id| s.relationships.iter().any(|r| r.predecessor == id);
+    let with_pred: HashSet<u64> = s.relationships.iter().map(|r| r.successor).collect();
+    let with_succ: HashSet<u64> = s.relationships.iter().map(|r| r.predecessor).collect();
+    let resourced: HashSet<u64> = s.assignments.iter().map(|x| x.activity).collect();
+    let has_pred = |id| with_pred.contains(&id);
+    let has_succ = |id| with_succ.contains(&id);
     let ids = |f: &dyn Fn(&v6_core::Activity) -> bool| -> Vec<u64> {
         open.iter().filter(|a| f(a)).map(|a| a.id).collect()
     };
@@ -223,7 +227,7 @@ pub fn check_schedule(s: &Schedule, r: &ScheduleResult, t: Thresholds) -> Vec<Ch
             "Resource / cost",
             "Activities with no resource assigned".into(),
             Target::AtMost(0.0),
-            ids(&|a| !a.kind.is_milestone() && !s.assignments.iter().any(|x| x.activity == a.id)),
+            ids(&|a| !a.kind.is_milestone() && !resourced.contains(&a.id)),
         ),
         act(
             "Negative float",

@@ -10,7 +10,11 @@ fn main() {
         res.set("ProductName", "Verano 6");
         res.set("FileDescription", "Verano 6 planning and scheduling");
         if let Err(e) = res.compile() {
-            // A missing resource compiler should not stop the build.
+            // A missing resource compiler should not stop a local build,
+            // but release builds on CI must carry the icon.
+            if std::env::var_os("CI").is_some() {
+                panic!("could not embed the Windows icon: {e}");
+            }
             println!("cargo:warning=could not embed the Windows icon: {e}");
         }
     }

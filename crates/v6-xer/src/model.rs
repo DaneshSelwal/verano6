@@ -2,13 +2,14 @@
 
 use crate::calendar::{apply_clndr_data, to_clndr_data};
 use crate::{Encoding, Table, XerError, XerFile};
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use std::collections::{HashMap, HashSet};
 use v6_core::calendar::prev;
 use v6_core::{
     Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, CriticalBy,
-    FloatKind, LagCalendar, LevelKey, LevelSettings, ProgressLogic, Project, ReferenceDates,
-    RelType, Relationship, Resource, ResourceKind, Schedule, ScheduleOptions, Status, Wbs,
+    FloatKind, LagCalendar, LevelKey, LevelSettings, MAX_WORK_DAYS, ProgressLogic, Project,
+    ReferenceDates, RelType, Relationship, Resource, ResourceKind, Schedule, ScheduleOptions,
+    Status, Wbs,
 };
 use v6_cpm::ScheduleResult;
 
@@ -24,23 +25,34 @@ fn parse_dt(v: &str) -> Option<NaiveDateTime> {
         })
 }
 
+/// Dates outside this range are treated as missing (damaged values).
+fn in_range(d: NaiveDate) -> bool {
+    (1900..=2200).contains(&d.year())
+}
+
 fn start_date(v: Option<&str>) -> Option<NaiveDate> {
-    v.and_then(parse_dt).map(|t| t.date())
+    v.and_then(parse_dt)
+        .map(|t| t.date())
+        .filter(|&d| in_range(d))
 }
 
 /// A finish at midnight belongs to the previous day.
 fn finish_date(v: Option<&str>) -> Option<NaiveDate> {
-    v.and_then(parse_dt).map(|t| {
-        if t.time() == chrono::NaiveTime::MIN {
-            prev(t.date())
-        } else {
-            t.date()
-        }
-    })
+    v.and_then(parse_dt)
+        .map(|t| {
+            if t.time() == chrono::NaiveTime::MIN {
+                prev(t.date())
+            } else {
+                t.date()
+            }
+        })
+        .filter(|&d| in_range(d))
 }
 
+/// A finite number ("NaN" and "inf" count as missing).
 fn num(v: Option<&str>) -> Option<f64> {
     v.and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|x| x.is_finite())
 }
 
 fn id(v: Option<&str>) -> Option<u64> {
@@ -504,15 +516,17 @@ pub fn project_list(x: &XerFile) -> Vec<(u64, String, usize)> {
     let (Some(pt), Some(tt)) = (x.table("PROJECT"), x.table("TASK")) else {
         return Vec::new();
     };
+    let mut count: HashMap<u64, usize> = HashMap::new();
+    for t in &tt.rows {
+        if let Some(p) = id(tt.get(t, "proj_id")) {
+            *count.entry(p).or_default() += 1;
+        }
+    }
     pt.rows
         .iter()
         .filter_map(|r| {
             let p = id(pt.get(r, "proj_id"))?;
-            let n = tt
-                .rows
-                .iter()
-                .filter(|t| id(tt.get(t, "proj_id")) == Some(p))
-                .count();
+            let n = count.get(&p).copied().unwrap_or(0);
             Some((p, pt.get(r, "proj_short_name").unwrap_or("").to_string(), n))
         })
         .collect()
@@ -616,7 +630,9 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
         let h = cal
             .and_then(|c| hpd.get(&c).copied())
             .unwrap_or(default_hpd);
-        let days = |field: &str| num(tt.get(r, field)).map(|v| (v / h).round() as i64);
+        let days = |field: &str| {
+            num(tt.get(r, field)).map(|v| ((v / h).round() as i64).clamp(0, MAX_WORK_DAYS))
+        };
         let mut a = Activity::new(
             tid,
             tt.get(r, "task_code").unwrap_or(""),
@@ -678,14 +694,16 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
 
     // Relationships.
     if let Some(rt) = x.table("TASKPRED") {
-        let known: std::collections::HashSet<u64> = s.activities.iter().map(|a| a.id).collect();
+        // Calendar of each activity, which also tells which ones are known.
+        let cal_of: HashMap<u64, Option<u64>> =
+            s.activities.iter().map(|a| (a.id, a.calendar)).collect();
         for r in &rt.rows {
             let (Some(succ), Some(pred)) =
                 (id(rt.get(r, "task_id")), id(rt.get(r, "pred_task_id")))
             else {
                 continue;
             };
-            if !known.contains(&succ) || !known.contains(&pred) {
+            if !cal_of.contains_key(&succ) || !cal_of.contains_key(&pred) {
                 continue; // Links to other projects are outside this schedule.
             }
             let kind = match rt.get(r, "pred_type").unwrap_or("PR_FS") {
@@ -694,13 +712,14 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
                 "PR_SF" => RelType::StartToFinish,
                 _ => RelType::FinishToStart,
             };
-            let h = s
-                .activity(succ)
-                .and_then(|a| a.calendar)
+            let h = cal_of
+                .get(&succ)
+                .copied()
+                .flatten()
                 .and_then(|c| hpd.get(&c).copied())
                 .unwrap_or(default_hpd);
             let lag_days = num(rt.get(r, "lag_hr_cnt"))
-                .map(|v| (v / h).round() as i64)
+                .map(|v| ((v / h).round() as i64).clamp(-MAX_WORK_DAYS, MAX_WORK_DAYS))
                 .unwrap_or(0);
             s.relationships.push(Relationship {
                 predecessor: pred,
@@ -781,11 +800,19 @@ fn load_resources(x: &XerFile, s: &mut Schedule, hpd: &HashMap<u64, f64>, defaul
         return;
     };
     let known: std::collections::HashSet<u64> = s.resources.iter().map(|r| r.id).collect();
+    // (calendar, original duration) of each activity.
+    let acts: HashMap<u64, (Option<u64>, i64)> = s
+        .activities
+        .iter()
+        .map(|a| (a.id, (a.calendar, a.duration_days)))
+        .collect();
     for r in &tr.rows {
         let (Some(task), Some(rid)) = (id(tr.get(r, "task_id")), id(tr.get(r, "rsrc_id"))) else {
             continue;
         };
-        let Some(a) = s.activity(task) else { continue };
+        let Some(&(calendar, duration_days)) = acts.get(&task) else {
+            continue;
+        };
         if !known.contains(&rid) {
             continue;
         }
@@ -795,12 +822,11 @@ fn load_resources(x: &XerFile, s: &mut Schedule, hpd: &HashMap<u64, f64>, defaul
             .filter(|&u| u > 0.0)
             .or_else(|| {
                 // Fall back to total quantity spread over the duration.
-                let h = a
-                    .calendar
+                let h = calendar
                     .and_then(|c| hpd.get(&c).copied())
                     .unwrap_or(default_hpd);
                 let qty = num(tr.get(r, "target_qty"))?;
-                (a.duration_days > 0).then(|| qty / (a.duration_days as f64 * h))
+                (duration_days > 0).then(|| qty / (duration_days as f64 * h))
             })
             .unwrap_or(0.0);
         s.assignments.push(Assignment {
@@ -809,6 +835,14 @@ fn load_resources(x: &XerFile, s: &mut Schedule, hpd: &HashMap<u64, f64>, defaul
             units_per_day: units,
         });
     }
+}
+
+/// Hours per working day of each activity's calendar.
+fn hours_per_day_map(s: &Schedule) -> HashMap<u64, f64> {
+    s.activities
+        .iter()
+        .map(|a| (a.id, s.calendar_for(a).hours_per_day))
+        .collect()
 }
 
 fn fmt_start(d: NaiveDate) -> String {
@@ -990,11 +1024,8 @@ fn sync_structure(x: &mut XerFile, s: &Schedule) {
         ));
     }
     let mut next = next_id(x, "TASKPRED", "task_pred_id");
-    let hpd_of = |succ: u64| {
-        s.activity(succ)
-            .map(|a| s.calendar_for(a).hours_per_day)
-            .unwrap_or(8.0)
-    };
+    let hours_per_day = hours_per_day_map(s);
+    let hpd_of = |succ: u64| hours_per_day.get(&succ).copied().unwrap_or(8.0);
     let mut want: HashMap<(u64, u64), &Relationship> = HashMap::new();
     for r in &s.relationships {
         want.entry((r.predecessor, r.successor)).or_insert(r);
@@ -1321,11 +1352,9 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
             "lag_hr_cnt",
         ],
     );
+    let hours_per_day = hours_per_day_map(s);
     for (i, rel) in s.relationships.iter().enumerate() {
-        let hpd = s
-            .activity(rel.successor)
-            .map(|a| s.calendar_for(a).hours_per_day)
-            .unwrap_or(8.0);
+        let hpd = hours_per_day.get(&rel.successor).copied().unwrap_or(8.0);
         pred.rows.push(vec![
             (i + 1).to_string(),
             rel.successor.to_string(),
@@ -1375,8 +1404,9 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
             "remain_qty",
         ],
     );
+    let by_id: HashMap<u64, &Activity> = s.activities.iter().map(|a| (a.id, a)).collect();
     for (i, asg) in s.assignments.iter().enumerate() {
-        let Some(a) = s.activity(asg.activity) else {
+        let Some(&a) = by_id.get(&asg.activity) else {
             continue;
         };
         let hpd = s.calendar_for(a).hours_per_day;

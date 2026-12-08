@@ -266,9 +266,10 @@ pub(crate) fn run(
         let a = &s.activities[i];
         let cal = cals[i];
         let base_dur = match a.status {
-            Status::InProgress => a.remaining_days.max(0),
-            _ => a.duration_days.max(0),
-        };
+            Status::InProgress => a.remaining_days,
+            _ => a.duration_days,
+        }
+        .clamp(0, v6_core::MAX_WORK_DAYS);
         dur[i] = base_dur;
 
         if a.status == Status::Completed {
@@ -457,10 +458,18 @@ pub(crate) fn run(
 
     // Level of effort: from the earliest date linked to its start to the
     // latest date linked to its finish.
+    // The level-of-effort links of each activity.
+    let mut loe_of: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (k, &(_, p, q)) in loe_links.iter().enumerate() {
+        loe_of[q].push(k);
+        if p != q {
+            loe_of[p].push(k);
+        }
+    }
     let loe_span = |i: usize, st: &[NaiveDate], fi: &[NaiveDate]| {
         let mut starts = Vec::new();
         let mut finishes = Vec::new();
-        for &(ri, p, q) in &loe_links {
+        for &(ri, p, q) in loe_of[i].iter().map(|&k| &loe_links[k]) {
             let r = &s.relationships[ri];
             if q == i {
                 let lc = lag_cal(p, q);
@@ -482,35 +491,43 @@ pub(crate) fn run(
         }
         (starts.into_iter().min(), finishes.into_iter().max())
     };
-    // Activities below each WBS element (including the element itself).
-    let wbs_parent: HashMap<u64, Option<u64>> = s.wbs.iter().map(|w| (w.id, w.parent)).collect();
-    let under = |member: Option<u64>, top: Option<u64>| -> bool {
-        let (Some(mut w), Some(top)) = (member, top) else {
-            return false;
-        };
-        for _ in 0..64 {
-            if w == top {
-                return true;
-            }
-            match wbs_parent.get(&w).copied().flatten() {
-                Some(p) => w = p,
-                None => return false,
+    // Activities below each WBS summary's element (including the element
+    // itself), found by walking down the WBS tree once per summary.
+    let wbs_members: Vec<Vec<usize>> = if is_wbs.iter().any(|&w| w) {
+        let mut children: HashMap<u64, Vec<u64>> = HashMap::new();
+        for w in &s.wbs {
+            if let Some(p) = w.parent {
+                children.entry(p).or_default().push(w.id);
             }
         }
-        false
-    };
-    let wbs_members: Vec<Vec<usize>> = (0..n)
-        .map(|i| {
-            if !is_wbs[i] {
-                return Vec::new();
+        let mut in_wbs: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (j, a) in s.activities.iter().enumerate() {
+            if let (false, Some(w)) = (is_wbs[j], a.wbs) {
+                in_wbs.entry(w).or_default().push(j);
             }
-            (0..n)
-                .filter(|&j| {
-                    j != i && !is_wbs[j] && under(s.activities[j].wbs, s.activities[i].wbs)
-                })
-                .collect()
-        })
-        .collect();
+        }
+        (0..n)
+            .map(|i| {
+                let (true, Some(top)) = (is_wbs[i], s.activities[i].wbs) else {
+                    return Vec::new();
+                };
+                let mut members = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                let mut stack = vec![top];
+                while let Some(w) = stack.pop() {
+                    if !seen.insert(w) {
+                        continue;
+                    }
+                    members.extend(in_wbs.get(&w).into_iter().flatten().copied());
+                    stack.extend(children.get(&w).into_iter().flatten().copied());
+                }
+                members.sort_unstable();
+                members
+            })
+            .collect()
+    } else {
+        vec![Vec::new(); n]
+    };
 
     let fit_summaries = |es: &mut [NaiveDate], ef: &mut [NaiveDate], late: bool| {
         for i in (0..n).filter(|&i| is_loe[i]) {

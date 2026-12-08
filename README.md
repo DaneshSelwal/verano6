@@ -14,6 +14,13 @@
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-0078D6?logo=windows">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-orange?logo=rust">
   <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue">
+  <a href="https://github.com/DaneshSelwal/verano6/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/DaneshSelwal/verano6/actions/workflows/ci.yml/badge.svg"></a>
+</p>
+
+<p align="center">
+  <b><a href="https://daneshselwal.github.io/verano6/">Website</a></b> ·
+  <b><a href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-macOS.dmg">Download for macOS</a></b> ·
+  <b><a href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Windows-x64.zip">Download for Windows</a></b>
 </p>
 
 ![Verano 6 main window](docs/screenshot.png)
@@ -94,7 +101,12 @@
 
 ## Install
 
-### macOS (11 Big Sur or later)
+Download the latest build from [Releases](https://github.com/DaneshSelwal/verano6/releases/latest):
+
+- **macOS 11+** (Apple silicon and Intel): open `Verano-6-macOS.dmg` and drag Verano 6 to Applications. The first time, right-click the app and choose **Open** (builds aren't notarised yet).
+- **Windows 10+** (x64): unzip `Verano-6-Windows-x64.zip` and run `Verano6.exe`. If SmartScreen appears, choose **More info → Run anyway**.
+
+### Build on macOS
 
 Build the app bundle and copy it to Applications:
 
@@ -108,7 +120,7 @@ ditto "dist/Verano 6.app" "/Applications/Verano 6.app"
 
 The script builds for the Mac it runs on (Apple silicon or Intel). Builds aren't notarised yet. The first time you open the app, right-click it in Finder and choose **Open**.
 
-### Windows (10 or later)
+### Build on Windows
 
 You need [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools. Then run, in PowerShell:
 
@@ -185,7 +197,14 @@ cargo test --workspace                       # unit and file round-trip tests
 cargo clippy --workspace --all-targets       # lints
 cargo fmt --check                            # formatting
 ./scripts/make-icons.sh                      # rebuild icons from assets/icon.svg (macOS)
+./scripts/package-macos.sh                   # universal DMG in dist/
+cargo run --release -p v6-xer --example stress -- 20000   # time every stage
+V6_FUZZ_ROUNDS=5000 cargo test --release -p v6-xer corrupted   # damaged-file fuzz
 ```
+
+CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushing a `v*` tag builds the DMG and zip and publishes a GitHub release; changes under `site/` redeploy the [website](https://daneshselwal.github.io/verano6/).
+
+**Performance** (20,000 activities, Apple-silicon laptop): CPM 12 ms, leveling 68 ms, open 40 ms, save 29 ms, growing linearly with size.
 
 | Path | Contents |
 |---|---|

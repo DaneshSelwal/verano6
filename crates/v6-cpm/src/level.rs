@@ -16,7 +16,7 @@
 
 use crate::{CpmError, Priority, ScheduleResult, run, schedule};
 use chrono::{Datelike, NaiveDate};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use v6_core::calendar::next;
 use v6_core::{
     Activity, ActivityId, Calendar, ConstraintKind, LevelKey, RelType, Relationship, ResourceId,
@@ -53,7 +53,8 @@ pub struct LevelReport {
 
 /// The first `dur` working days from `start`.
 fn work_days(cal: &Calendar, start: NaiveDate, dur: i64) -> Vec<NaiveDate> {
-    let mut days = Vec::with_capacity(dur.max(0) as usize);
+    let dur = dur.clamp(0, v6_core::MAX_WORK_DAYS);
+    let mut days = Vec::with_capacity(dur.min(4096) as usize);
     let mut d = start;
     let mut guard = 0;
     while (days.len() as i64) < dur && guard < 366 * 50 {
@@ -69,8 +70,9 @@ fn work_days(cal: &Calendar, start: NaiveDate, dur: i64) -> Vec<NaiveDate> {
 /// Daily usage of every resource for a calculated schedule.
 pub fn usage(s: &Schedule, r: &ScheduleResult) -> Usage {
     let mut out: Usage = HashMap::new();
+    let by_id: HashMap<ActivityId, &Activity> = s.activities.iter().map(|a| (a.id, a)).collect();
     for asg in &s.assignments {
-        let (Some(a), Some(res)) = (s.activity(asg.activity), r.activities.get(&asg.activity))
+        let (Some(&a), Some(res)) = (by_id.get(&asg.activity), r.activities.get(&asg.activity))
         else {
             continue;
         };
@@ -247,6 +249,22 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
     // Like P6, keep the leveled sequence in the late dates: an activity that
     // leveling delayed waits for the work on the same resource that freed it
     // up, so the backward pass treats those as finish-to-start links.
+    // Finish dates of the levelled work on each resource, to find the
+    // activity that freed a resource without scanning every activity.
+    let mut finishes: HashMap<ResourceId, BTreeMap<NaiveDate, Vec<usize>>> = HashMap::new();
+    for (i, a) in s.activities.iter().enumerate() {
+        let (Some(da), Some(la)) = (demand.get(&i), leveled.activities.get(&a.id)) else {
+            continue;
+        };
+        for &(r, ..) in da {
+            finishes
+                .entry(r)
+                .or_default()
+                .entry(la.early_finish)
+                .or_default()
+                .push(i);
+        }
+    }
     let mut links = Vec::new();
     for (j, b) in s.activities.iter().enumerate() {
         let (Some(db), Some(bb), Some(lb)) = (
@@ -260,12 +278,22 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
             continue;
         }
         let cal = s.calendar_for(b);
-        for (i, a) in s.activities.iter().enumerate() {
-            let (Some(da), Some(la)) = (demand.get(&i), leveled.activities.get(&a.id)) else {
-                continue;
-            };
-            let shares = da.iter().any(|x| db.iter().any(|y| x.0 == y.0));
-            if i != j && shares && cal.snap_start(la.early_finish) == lb.early_start {
+        // Finishes that snap forward to b's start lie in [snap_finish(start), start].
+        let window = cal.snap_finish(lb.early_start)..=lb.early_start;
+        let mut freed: BTreeSet<usize> = BTreeSet::new();
+        for &(r, ..) in db {
+            for (_, ids) in finishes
+                .get(&r)
+                .into_iter()
+                .flat_map(|m| m.range(window.clone()))
+            {
+                freed.extend(ids.iter().copied().filter(|&i| i != j));
+            }
+        }
+        for i in freed {
+            let a = &s.activities[i];
+            let la = &leveled.activities[&a.id];
+            if cal.snap_start(la.early_finish) == lb.early_start {
                 links.push(Relationship {
                     predecessor: a.id,
                     successor: b.id,

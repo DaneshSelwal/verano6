@@ -1,0 +1,82 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+permissions:
+  contents: write
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal -t aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+      - run: cargo test --workspace --locked
+      - run: ./scripts/package-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/Verano-6-macOS.dmg
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: cargo test --workspace --locked
+      - run: powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -Zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/Verano-6-Windows-x64.zip
+          if-no-files-found: error
+  publish:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Check version
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$VERSION" = "$TAG" ] || { echo "Tag $TAG does not match Cargo version $VERSION"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Checksums and notes
+        run: |
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ## Install
+          - **macOS 11+ (Apple silicon and Intel):** open `Verano-6-macOS.dmg` and drag Verano 6 to Applications. The build is not notarised yet: the first time, right-click the app and choose **Open**.
+          - **Windows 10+ (x64):** unzip `Verano-6-Windows-x64.zip` and run `Verano6.exe`. If SmartScreen appears, choose **More info → Run anyway**.
+
+          Verify downloads with `SHA256SUMS.txt`.
+          NOTES
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" out/* --title "Verano 6 $VERSION" --notes-file notes.md --verify-tag

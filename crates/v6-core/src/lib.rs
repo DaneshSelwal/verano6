@@ -12,6 +12,10 @@ pub use calendar::Calendar;
 use chrono::NaiveDate;
 
 pub type ActivityId = u64;
+
+/// The longest duration or lag V6 works with, in working days (about 380
+/// years). Files are clamped to it, so damaged values can't stall the app.
+pub const MAX_WORK_DAYS: i64 = 100_000;
 pub type WbsId = u64;
 pub type CalendarId = u64;
 

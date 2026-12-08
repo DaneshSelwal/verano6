@@ -47,6 +47,8 @@ pub struct V6App {
     show_level: bool,
     thresholds: Thresholds,
     pick: Option<PickProject>,
+    /// Schedule checks for (document generation, thresholds).
+    checks: Option<(u64, Thresholds, Vec<v6_cpm::check::Check>)>,
     /// Typed text in the "assign predecessor / successor" boxes.
     assign: [String; 2],
     confirm_delete: Option<ActivityId>,
@@ -96,6 +98,7 @@ impl V6App {
             show_level: false,
             thresholds: Thresholds::default(),
             pick: None,
+            checks: None,
             assign: Default::default(),
             confirm_delete: None,
         };
@@ -289,16 +292,7 @@ impl V6App {
     }
 
     fn project_count(&self) -> usize {
-        self.doc
-            .as_ref()
-            .and_then(|d| d.xer.as_ref())
-            .map(|x| {
-                v6_xer::project_list(x)
-                    .iter()
-                    .filter(|(_, _, n)| *n > 0)
-                    .count()
-            })
-            .unwrap_or(0)
+        self.doc.as_ref().map_or(0, |d| d.projects_in_file)
     }
 
     fn pick_window(&mut self, ctx: &egui::Context) {
@@ -450,7 +444,7 @@ impl V6App {
             }
         };
         let Some(path) = path else { return };
-        match std::fs::write(&path, doc.to_xer_bytes()) {
+        match crate::doc::write_atomic(&path, &doc.to_xer_bytes()) {
             Ok(()) => {
                 doc.path = Some(path.clone());
                 doc.dirty = false;
@@ -899,13 +893,14 @@ impl V6App {
             }
             if !doc.schedule.resources.is_empty() {
                 ui.separator();
-                let days: HashSet<_> = doc.overloads.iter().map(|o| (o.resource, o.date)).collect();
-                if days.is_empty() {
+                // One overload per resource and day.
+                let days = doc.overloads.len();
+                if days == 0 {
                     ui.label("No resource overloads");
                 } else {
                     ui.colored_label(
                         ui.visuals().error_fg_color,
-                        format!("{} resource-days over limit", days.len()),
+                        format!("{days} resource-days over limit"),
                     );
                 }
             }
@@ -1298,7 +1293,7 @@ impl V6App {
                     }
                     ui.end_row();
                     for m in c.mismatches.iter().take(2000) {
-                        let a = doc.schedule.activity(m.activity);
+                        let a = doc.activity(m.activity);
                         if ui.link(a.map(|a| a.code.as_str()).unwrap_or("?")).clicked() {
                             jump = Some(m.activity);
                         }
@@ -1319,10 +1314,26 @@ impl V6App {
 
     fn checks_window(&mut self, ctx: &egui::Context) {
         let Some(doc) = &self.doc else { return };
+        if !self.show_checks {
+            return;
+        }
+        // Run the checks only when the schedule or the thresholds change.
+        if let Ok(r) = &doc.result
+            && self
+                .checks
+                .as_ref()
+                .is_none_or(|(g, t, _)| *g != doc.generation || *t != self.thresholds)
+        {
+            self.checks = Some((
+                doc.generation,
+                self.thresholds,
+                check_schedule(&doc.schedule, r, self.thresholds),
+            ));
+        }
         let mut open = self.show_checks;
         let mut jump = None;
         egui::Window::new("Check schedule").open(&mut open).default_size([640.0, 520.0]).show(ctx, |ui| {
-            let code = |id: ActivityId| doc.schedule.activity(id).map(|a| a.code.clone()).unwrap_or_else(|| id.to_string());
+            let code = |id: ActivityId| doc.activity(id).map(|a| a.code.clone()).unwrap_or_else(|| id.to_string());
             match &doc.result {
                 Err(CpmError::Loop(ids)) => {
                     ui.colored_label(ui.visuals().error_fg_color, "The relationships form a loop, so the schedule cannot be calculated.");
@@ -1336,7 +1347,7 @@ impl V6App {
                     });
                 }
                 Ok(r) => {
-                    let checks = check_schedule(&doc.schedule, r, self.thresholds);
+                    let checks = self.checks.as_ref().map(|(.., c)| c.as_slice()).unwrap_or_default();
                     ui.horizontal(|ui| {
                         ui.label("Long when over (working days):");
                         ui.label("duration");
@@ -1353,7 +1364,7 @@ impl V6App {
                         ui.strong("Target");
                         ui.strong("");
                         ui.end_row();
-                        for c in &checks {
+                        for c in checks {
                             ui.label(c.name).on_hover_text(&c.description);
                             let unit = match c.subject {
                                 Subject::Activities => "activities",
@@ -1375,7 +1386,7 @@ impl V6App {
                                 ui.menu_button(RichText::new("Fail").color(ui.visuals().error_fg_color), |ui| {
                                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                                         for &id in c.failing.iter().take(500) {
-                                            let name = doc.schedule.activity(id).map(|a| a.name.as_str()).unwrap_or("");
+                                            let name = doc.activity(id).map(|a| a.name.as_str()).unwrap_or("");
                                             if ui.button(format!("{}  {name}", code(id))).clicked() {
                                                 jump = Some(id);
                                                 ui.close();

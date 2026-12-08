@@ -1,0 +1,22 @@
+# Changelog
+
+## [0.1.0] - 2026-12-04
+
+First public release.
+
+### Features
+- Open Primavera P6 XER exports (several projects per file), schedule them with the critical path method, and save back to XER, keeping every table V6 doesn't use.
+- FS/SS/FF/SF links with lags, work calendars, constraints, progress (retained logic and progress override), total and free float, longest path, level-of-effort and WBS-summary activities.
+- Resource usage histogram and resource leveling with P6-style priorities and settings.
+- Add, delete and edit activities and relationships; loops are refused.
+- Filters (critical, milestones, status, negative float, 4-week look-ahead) and search.
+- Schedule health checks and comparison with the dates P6 stored in the file.
+
+### Performance (20,000 activities, Apple-silicon laptop)
+- CPM schedule 12 ms, leveling 68 ms, open 40 ms, save 29 ms. Time grows linearly with size.
+
+### Robustness
+- Damaged files never crash the app: 20,000 random corruptions tested. Saves are atomic.
+
+### Platforms
+- macOS 11+ universal DMG (Apple silicon and Intel), Windows 10+ x64 zip. Builds are not code-signed yet.

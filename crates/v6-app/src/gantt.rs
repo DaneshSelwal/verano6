@@ -146,18 +146,7 @@ fn cell(p: &egui::Painter, rect: Rect, text: &str, align: Align2, font: &FontId,
 }
 
 pub fn timeline_origin(doc: &Doc) -> NaiveDate {
-    let first = doc
-        .result
-        .as_ref()
-        .ok()
-        .and_then(|r| {
-            r.activities
-                .values()
-                .map(|a| a.early_start.min(a.start))
-                .min()
-        })
-        .unwrap_or(doc.schedule.project.data_date);
-    add_days(first.min(doc.schedule.project.data_date), -7)
+    doc.origin
 }
 
 pub fn show(
@@ -460,7 +449,7 @@ pub fn show(
                     }
                 }
                 Row::Activity { id, depth } => {
-                    let Some(a) = doc.schedule.activity(*id) else {
+                    let Some(a) = doc.activity(*id) else {
                         continue;
                     };
                     let r = res.and_then(|r| r.activities.get(id));

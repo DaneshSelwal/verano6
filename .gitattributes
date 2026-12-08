@@ -1,0 +1,4 @@
+*.xer -text
+*.ico binary
+*.icns binary
+*.png binary

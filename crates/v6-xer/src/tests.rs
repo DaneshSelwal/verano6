@@ -368,3 +368,96 @@ fn added_and_deleted_activities_and_links_reach_the_xer() {
     assert!(pt.rows.iter().any(|r| pt.get(r, "task_id") == Some("20")));
     assert_eq!(pt.rows.len(), 3);
 }
+
+/// Damaged or unusual files must never crash V6: every stage either works or
+/// returns an error.
+#[test]
+fn corrupted_files_never_panic() {
+    let original = include_bytes!("../../../samples/v6-demo-office-fitout.xer");
+    let text = String::from_utf8_lossy(original).into_owned();
+    let lines: Vec<&str> = text.split("\r\n").collect();
+    let mut seed = 99u64;
+    let mut rnd = |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) as usize) % n.max(1)
+    };
+    let junk = [
+        "",
+        "-1",
+        "0",
+        "abc",
+        "1e308",
+        "-1e308",
+        "NaN",
+        "inf",
+        "99999999999999999999",
+        "2026-13-45 99:99",
+        "0000-00-00 00:00",
+        "TT_Bogus",
+        "PR_XX",
+        "\u{7f}\u{7f}",
+        "9e15",
+        "-40",
+        "2026-02-30 08:00",
+    ];
+    // V6_FUZZ_ROUNDS raises the count for a longer run.
+    let rounds: usize = std::env::var("V6_FUZZ_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400);
+    for round in 0..rounds {
+        let mut ls: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        match round % 4 {
+            // Cut the file short.
+            0 => ls.truncate(rnd(ls.len())),
+            // Drop some lines (including table and field headers).
+            1 => {
+                for _ in 0..1 + rnd(6) {
+                    if !ls.is_empty() {
+                        let i = rnd(ls.len());
+                        ls.remove(i);
+                    }
+                }
+            }
+            // Replace values with junk.
+            _ => {
+                for _ in 0..1 + rnd(30) {
+                    let i = rnd(ls.len());
+                    if !ls[i].starts_with("%R") {
+                        continue;
+                    }
+                    let mut cells: Vec<String> = ls[i].split('\t').map(String::from).collect();
+                    let c = 1 + rnd(cells.len().saturating_sub(1));
+                    if c < cells.len() {
+                        cells[c] = junk[rnd(junk.len())].to_string();
+                    }
+                    ls[i] = cells.join("\t");
+                }
+            }
+        }
+        let bytes = ls.join("\r\n").into_bytes();
+        let Ok(x) = XerFile::parse(&bytes) else {
+            continue;
+        };
+        let _ = x.to_bytes();
+        for (pid, ..) in project_list(&x) {
+            let Ok(s) = load_project(&x, pid) else {
+                continue;
+            };
+            let mut y = x.clone();
+            update_xer_structure(&mut y, &s);
+            let Ok(r) = v6_cpm::schedule(&s) else {
+                continue;
+            };
+            let _ = v6_cpm::compare::compare(&s, &r);
+            let _ = v6_cpm::check::check_schedule(&s, &r, Default::default());
+            let usage = v6_cpm::level::usage(&s, &r);
+            let _ = v6_cpm::level::overloads(&s, &usage);
+            let _ = v6_cpm::level::level(&s, &s.level);
+            update_xer(&mut y, &s, &r);
+            let _ = new_xer(&s, Some(&r)).to_bytes();
+        }
+    }
+}

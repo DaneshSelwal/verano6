@@ -6,3 +6,4 @@ samples/*
 !samples/v6-demo-office-fitout.xer
 *.xer
 !samples/v6-demo-office-fitout.xer
+_site/
