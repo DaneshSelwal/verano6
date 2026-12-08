@@ -3,6 +3,8 @@
 mod app;
 mod doc;
 mod gantt;
+mod pdf;
+mod report;
 mod sample;
 
 use std::path::PathBuf;
@@ -23,6 +25,11 @@ fn main() -> eframe::Result {
         }
         println!("wrote {out}");
         return Ok(());
+    }
+    // `v6 [file.xer | --demo] --pdf out.pdf [--paper a4|a3|letter|tabloid]
+    // [--group CODE_TYPE|none]` writes the Gantt report without a window.
+    if let Some(i) = args.iter().position(|a| a == "--pdf") {
+        return export_pdf(&args, i);
     }
     // v6 [file.xer] [--demo] [--select ID] [--level] [--resources]
     //    [--window options|level|checks] [--project SHORT_NAME]
@@ -60,6 +67,70 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::V6App::new(cc, launch)))),
     )
+}
+
+/// Headless PDF export for scripts and batch printing.
+fn export_pdf(args: &[String], i: usize) -> eframe::Result {
+    let fail = |m: String| -> ! {
+        eprintln!("{m}");
+        std::process::exit(1)
+    };
+    let out = args
+        .get(i + 1)
+        .unwrap_or_else(|| fail("--pdf needs an output file".into()));
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|k| args.get(k + 1))
+            .map(String::as_str)
+    };
+    let paper = match value("--paper").map(str::to_ascii_lowercase).as_deref() {
+        Some("a4") => report::Paper::A4,
+        Some("letter") => report::Paper::Letter,
+        Some("tabloid") => report::Paper::Tabloid,
+        _ => report::Paper::A3,
+    };
+    let flags_with_values = ["--pdf", "--paper", "--group", "--project"];
+    let file = args.iter().enumerate().find(|(k, a)| {
+        !a.starts_with("--") && (*k == 0 || !flags_with_values.contains(&args[k - 1].as_str()))
+    });
+    let (schedule, xer) = match file {
+        Some((_, f)) => {
+            let bytes =
+                std::fs::read(f).unwrap_or_else(|e| fail(format!("could not read {f}: {e}")));
+            let x = v6_xer::XerFile::parse(&bytes).unwrap_or_else(|e| fail(format!("{f}: {e:?}")));
+            let s = match value("--project") {
+                Some(code) => v6_xer::project_list(&x)
+                    .into_iter()
+                    .find(|(_, c, _)| c == code)
+                    .map(|(id, _, _)| v6_xer::load_project(&x, id))
+                    .unwrap_or_else(|| fail(format!("no project {code} in {f}"))),
+                None => v6_xer::load_schedule(&x),
+            }
+            .unwrap_or_else(|e| fail(format!("{f}: {e:?}")));
+            (s, Some(x))
+        }
+        None => (sample::sample_schedule(), None),
+    };
+    let mut doc = doc::Doc::new(schedule, xer, None);
+    if let Some(g) = value("--group") {
+        doc.layout.group = if g.eq_ignore_ascii_case("none") {
+            doc::Grouping::None
+        } else {
+            doc.schedule
+                .code_types
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(g))
+                .map_or(doc::Grouping::Wbs, |t| doc::Grouping::Code(t.id))
+        };
+        doc.rebuild_rows(&Default::default());
+    }
+    let pdf = report::gantt_pdf(&doc, paper, chrono::Local::now().date_naive());
+    if let Err(e) = doc::write_atomic(std::path::Path::new(out), &pdf.to_bytes()) {
+        fail(format!("could not write {out}: {e}"));
+    }
+    println!("wrote {out} ({} pages)", pdf.page_count());
+    Ok(())
 }
 
 /// The window / taskbar / dock icon, built into the binary.

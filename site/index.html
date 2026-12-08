@@ -55,6 +55,7 @@
     <article><h3>Resources &amp; leveling</h3><p>Resource usage histogram with overloaded days in red, and leveling with P6-style priorities, level-within-float and over-allocation allowance.</p></article>
     <article><h3>Editing</h3><p>Add and delete activities, edit IDs, names, types, durations and constraints, assign predecessors and successors, with full undo and redo.</p></article>
     <article><h3>Baselines</h3><p>Freeze today's plan, then see baseline bars under the current ones and a finish-variance column that turns red when work slips.</p></article>
+    <article><h3>Print &amp; PDF</h3><p>Print the Gantt chart or export it as a PDF on A4, A3, Letter or Tabloid, with a title block, timescale, legend and page numbers, exactly as grouped and filtered on screen.</p></article>
     <article><h3>Codes, group &amp; sort</h3><p>P6 activity codes are read, edited and saved. Group the table by WBS or any code, and sort by dates, float, ID, name or duration.</p></article>
     <article><h3>Calendars</h3><p>Edit work weeks, hours per day, holidays and extra work days, and change an activity's calendar. Untouched calendars keep P6's data exactly.</p></article>
     <article><h3>Filters &amp; checks</h3><p>Critical, milestones, status, negative float and 4-week look-ahead filters; search; and schedule health checks that jump to failing activities.</p></article>
@@ -75,9 +76,10 @@
     <li><h3>Edit and link</h3><p>Add an activity with <kbd>Insert</kbd> or <kbd>⌘N</kbd>; delete with <kbd>Delete</kbd>. In the details pane, change durations or assign predecessors and successors — the schedule recalculates as you type.</p></li>
     <li><h3>Level resources</h3><p>Open <b>Resource usage</b> to see overloads, set priorities in <b>Project → Leveling options</b>, then <b>Tools → Level resources</b>.</p></li>
     <li><h3>Check against P6</h3><p><b>Tools → Compare with P6 dates</b> lists every activity where the result differs from the dates stored in the file. <b>Tools → Check schedule</b> runs health checks.</p></li>
+    <li><h3>Print or share</h3><p><b>File → Print…</b> (<kbd>⌘P</kbd> / <kbd>Ctrl+P</kbd>) opens a print-ready PDF of the chart; <b>File → Export PDF…</b> saves one to send.</p></li>
     <li><h3>Save</h3><p><b>File → Save</b> writes your changes back into the same XER, or <b>Save as XER…</b> to a new file. Only what changed is rewritten.</p></li>
   </ol>
-  <figure class="shot small"><img src="img/checks.png" alt="Schedule check window"></figure>
+  <div class="pair"><figure><img src="img/checks.png" alt="Schedule check window"><figcaption>Schedule checks</figcaption></figure><figure><img src="img/print.png" alt="Printed Gantt chart PDF"><figcaption>Print-ready PDF</figcaption></figure></div>
 </section>
 
 <section id="shortcuts">
@@ -90,6 +92,7 @@
       <tr><td>Schedule</td><td>F9</td><td>F9</td></tr>
       <tr><td>Add activity</td><td>Insert or Ctrl+N</td><td>⌘N</td></tr>
       <tr><td>Delete activity</td><td>Delete</td><td>Delete (⌫)</td></tr>
+      <tr><td>Print</td><td>Ctrl+P</td><td>⌘P</td></tr>
       <tr><td>Undo / Redo</td><td>Ctrl+Z / Ctrl+Y</td><td>⌘Z / ⇧⌘Z</td></tr>
       <tr><td>Zoom timeline</td><td>Ctrl + scroll</td><td>⌘ + scroll</td></tr>
     </tbody>

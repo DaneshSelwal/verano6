@@ -22,6 +22,7 @@ const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const PRINT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
 const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Delete);
 
 /// An XER with several projects, waiting for the user to pick one.
@@ -50,6 +51,7 @@ pub struct V6App {
     selected_resource: Option<ResourceId>,
     show_options: bool,
     show_calendars: bool,
+    paper: crate::report::Paper,
     /// Calendar shown in the Calendars window, and the date being typed.
     cal_sel: Option<v6_core::CalendarId>,
     cal_date: String,
@@ -110,6 +112,7 @@ impl V6App {
             selected_resource: None,
             show_options: false,
             show_calendars: false,
+            paper: Default::default(),
             cal_sel: None,
             cal_date: String::new(),
             show_level: false,
@@ -493,6 +496,48 @@ impl V6App {
         }
     }
 
+    /// Write the Gantt report as a PDF. With `print`, write it to a temporary
+    /// file and open it in the system viewer, where it can be printed.
+    fn export_pdf(&mut self, print: bool) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let today = chrono::Local::now().date_naive();
+        let bytes = crate::report::gantt_pdf(doc, self.paper, today).to_bytes();
+        let safe: String = doc
+            .schedule
+            .project
+            .code
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = if print {
+            Some(std::env::temp_dir().join(format!("{safe}-gantt-{}.pdf", today.format("%Y%m%d"))))
+        } else {
+            rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .set_file_name(format!("{safe} Gantt.pdf"))
+                .save_file()
+        };
+        let Some(path) = path else { return };
+        if let Err(e) = crate::doc::write_atomic(&path, &bytes) {
+            self.error(format!("Could not write {}: {e}", path.display()));
+            return;
+        }
+        if print {
+            match open_with_system(&path) {
+                Ok(()) => self.info("Opened the Gantt chart as a PDF. Print it from the viewer."),
+                Err(e) => self.error(format!("Could not open {}: {e}", path.display())),
+            }
+        } else {
+            self.info(format!("Exported {}", path.display()));
+        }
+    }
+
     /// Set (`on`) or clear the baseline and store it next to the file.
     fn set_baseline(&mut self, on: bool) {
         let Some(doc) = self.doc.as_mut() else { return };
@@ -628,6 +673,30 @@ impl V6App {
                     ui.close();
                     self.save(true);
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        has,
+                        egui::Button::new("Print…").shortcut_text(ui.ctx().format_shortcut(&PRINT)),
+                    )
+                    .on_hover_text("Open the Gantt chart as a PDF, ready to print")
+                    .clicked()
+                {
+                    ui.close();
+                    self.export_pdf(true);
+                }
+                if ui
+                    .add_enabled(has, egui::Button::new("Export PDF…"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.export_pdf(false);
+                }
+                ui.menu_button("Page size", |ui| {
+                    for p in crate::report::Paper::ALL {
+                        ui.radio_value(&mut self.paper, p, p.label());
+                    }
+                });
                 ui.separator();
                 if ui.button("Exit").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2143,6 +2212,9 @@ impl eframe::App for V6App {
             self.open_path(&p);
         }
         if self.doc.is_some() && !ctx.egui_wants_keyboard_input() {
+            if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {
+                self.export_pdf(true);
+            }
             let (add, del, undo, redo) = ctx.input_mut(|i| {
                 (
                     i.consume_shortcut(&ADD) || i.consume_shortcut(&ADD_MAC),
@@ -2285,6 +2357,21 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), Box<dyn std::erro
         .collect();
     enc.write_header()?.write_image_data(&data)?;
     Ok(())
+}
+
+/// Open a file with the system's default app (Preview, Edge, …).
+fn open_with_system(path: &std::path::Path) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
 }
 
 /// Read a date typed as 02-Mar-2026, 2 Mar 2026 or 2026-03-02.

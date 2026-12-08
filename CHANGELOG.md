@@ -8,6 +8,7 @@
 - Editable primary and secondary constraints, saved back to the XER.
 - Calendars window: work week, hours per day, holidays and work-day exceptions; per-activity calendar choice. Saved to XER.
 - Activity codes: read, edit and save (ACTVTYPE, ACTVCODE, TASKACTV); the demo project has Responsibility and Floor codes.
+- Print and Export PDF (A4, A3, Letter, Tabloid): title block, timescale, bars, baseline, legend, page numbers; also `--pdf` on the command line. Built-in PDF writer, no new dependencies.
 - Group by WBS, activity code or nothing; sort by start, finish, float, ID, name or duration.
 
 ## [0.1.0] - 2026-12-04
