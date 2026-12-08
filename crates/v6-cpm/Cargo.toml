@@ -3,6 +3,7 @@ name = "v6-cpm"
 description = "Verano 6 critical path scheduling engine"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 chrono.workspace = true

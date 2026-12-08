@@ -12,6 +12,7 @@
 <p align="center">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-11%2B-black?logo=apple">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-0078D6?logo=windows">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-orange?logo=rust">
   <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue">
   <a href="https://github.com/DaneshSelwal/verano6/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/DaneshSelwal/verano6/actions/workflows/ci.yml/badge.svg"></a>
@@ -234,6 +235,6 @@ An open-source binary-analysis toolkit, [REA](https://github.com/morluto/rea), w
 
 ## Legal
 
-Copyright © Danesh Selwal. All rights reserved. No open-source licence has been chosen yet.
+Copyright © 2026 Danesh Selwal. Released under the [MIT License](LICENSE).
 
 Verano 6 is an independent project. It is not affiliated with, endorsed by or sponsored by Oracle. Oracle, Primavera and P6 are trademarks of Oracle and/or its affiliates and are used here only to describe file compatibility.

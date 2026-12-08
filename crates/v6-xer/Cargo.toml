@@ -3,6 +3,7 @@ name = "v6-xer"
 description = "Read and write XER (Primavera P6 text export) schedules for Verano 6"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 chrono.workspace = true

@@ -3,6 +3,7 @@ name = "v6-core"
 description = "Verano 6 schedule data model and working-day calendars"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 chrono.workspace = true

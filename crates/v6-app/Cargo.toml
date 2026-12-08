@@ -3,6 +3,7 @@ name = "v6-app"
 description = "Verano 6 desktop app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "v6"
