@@ -83,4 +83,5 @@
       <UseExpectedFinishDates>0</UseExpectedFinishDates>
     </ScheduleOptions>
   </Project>
+  <Relationship><ObjectId>502</ObjectId><PredecessorActivityObjectId>102</PredecessorActivityObjectId><SuccessorActivityObjectId>200</SuccessorActivityObjectId><Type>Finish to Start</Type><Lag>0</Lag></Relationship>
 </APIBusinessObjects>

@@ -17,6 +17,7 @@
 - Resource calendars: resource-dependent activities are scheduled, counted and leveled on their resource's calendar (RSRC clndr_id is read and saved).
 - Multiple float paths (by total or free float, up to N paths, ending at any activity), read from and saved to the XER's schedule options and TASK float path fields.
 - Scheduling now works in half hours, as P6 works in hours. Part-day durations and lags keep P6's exact hours and show as decimals (1.5d); unlinked milestones sit at the start or end of the day as in P6; negative lags no longer lose a day to rounding. All 12 training projects now match P6, up from 9.
+- Links between projects: links to activities in other projects hold activities through their external early start and late finish dates, as in P6 — the dates P6 stored, or worked out from the other project's last P6 dates when it's in the same file. The details pane lists the links and dates, saving keeps them, and "Ignore relationships to and from other projects" is read, edited and saved.
 
 ### Changed
 - A start that P6 would place at the end of one working day and the start of the next (for example a mandatory start on a Saturday) no longer shows a day of negative float.
@@ -24,7 +25,7 @@
 - The resource histogram counts part-day work as its share of each day.
 
 ### Fixed
-- P6 XML import now reads calendar holidays and exceptions (P6's `HolidayOrExceptions` list) and each project's schedule options: out-of-sequence logic, float type, lag calendar, critical setting, leveling settings with the chosen resources and priorities, and multiple float paths. All 12 projects of the training XML now match P6, as the XER does.
+- P6 XML import now reads calendar holidays and exceptions (P6's `HolidayOrExceptions` list) and each project's schedule options: out-of-sequence logic, float type, lag calendar, critical setting, leveling settings with the chosen resources and priorities, and multiple float paths. Links between projects listed under the predecessor's project, or at the top level without project IDs, are no longer lost. All 12 projects of the training XML now match P6, as the XER does.
 
 ## [0.1.0] - 2026-12-04
 

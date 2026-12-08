@@ -297,6 +297,14 @@ fn add_options(opts: &mut Builder, list: &mut Builder, o: &Element, pid: &str) {
             "sched_lag_early_start_flag",
             yn(o.get("StartToStartLagCalculationType")),
         ),
+        (
+            "sched_outer_depend_type",
+            match yn(o.get("IgnoreOtherProjectRelationships")).as_str() {
+                "Y" => "SD_None".into(),
+                "N" => "SD_Both".into(),
+                _ => String::new(),
+            },
+        ),
         ("level_within_float_flag", yn(o.get("LevelWithinFloat"))),
         ("level_float_thrs_cnt", text(o.get("MinFloatToPreserve"))),
         (
@@ -384,6 +392,7 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
             "sched_open_critical_flag",
             "sched_use_expect_end_flag",
             "sched_lag_early_start_flag",
+            "sched_outer_depend_type",
             "level_within_float_flag",
             "level_float_thrs_cnt",
             "level_over_alloc_pct",
@@ -469,6 +478,8 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
             "expect_end_date",
             "suspend_date",
             "resume_date",
+            "external_early_start_date",
+            "external_late_end_date",
         ],
     );
     let mut pred = Builder::new(
@@ -591,6 +602,18 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
     add_codes(&mut atype, &mut acode, &root, None);
 
     let mut projects = 0;
+    // Relationships (listed under a project or at the top level), with the
+    // project they were found in.
+    let mut rels: Vec<(&Element, &str)> = Vec::new();
+    // Each activity's project, for links that don't say.
+    let act_proj: std::collections::HashMap<&str, &str> = root
+        .all("Project")
+        .filter_map(|p| Some((p, p.get("ObjectId")?)))
+        .flat_map(|(p, pid)| {
+            p.all("Activity")
+                .filter_map(move |a| Some((a.get("ObjectId")?, pid)))
+        })
+        .collect();
     for p in root.all("Project") {
         let Some(pid) = p.get("ObjectId") else {
             continue;
@@ -710,6 +733,14 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
                 ("expect_end_date", date(a.get("ExpectedFinishDate"))),
                 ("suspend_date", date(a.get("SuspendDate"))),
                 ("resume_date", date(a.get("ResumeDate"))),
+                (
+                    "external_early_start_date",
+                    date(a.get("ExternalEarlyStartDate")),
+                ),
+                (
+                    "external_late_end_date",
+                    date(a.get("ExternalLateFinishDate")),
+                ),
             ]);
             // Code assignments nested in the activity.
             for c in a.all("Code") {
@@ -729,24 +760,7 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
                 ("proj_id", pid.into()),
             ]);
         }
-        for r in p.all("Relationship").chain(root.all("Relationship")) {
-            let rp = r.get("SuccessorProjectObjectId").unwrap_or(pid);
-            if rp != pid {
-                continue;
-            }
-            pred.row(&[
-                ("task_pred_id", text(r.get("ObjectId"))),
-                ("task_id", text(r.get("SuccessorActivityObjectId"))),
-                ("pred_task_id", text(r.get("PredecessorActivityObjectId"))),
-                ("proj_id", pid.into()),
-                (
-                    "pred_proj_id",
-                    text(r.get("PredecessorProjectObjectId").or(Some(pid))),
-                ),
-                ("pred_type", rel_type(r.get("Type")).into()),
-                ("lag_hr_cnt", text(r.get("Lag").or(Some("0")))),
-            ]);
-        }
+        rels.extend(p.all("Relationship").map(|r| (r, pid)));
         for r in p.all("ResourceAssignment") {
             trsrc.row(&[
                 ("taskrsrc_id", text(r.get("ObjectId"))),
@@ -766,6 +780,33 @@ pub fn from_p6_xml(bytes: &[u8]) -> Result<XerFile, XerError> {
     }
     if projects == 0 {
         return Err(XerError::NoProject);
+    }
+    // A link belongs to its successor's project; links between projects
+    // are kept for both sides to find.
+    rels.extend(root.all("Relationship").map(|r| (r, "")));
+    let mut seen = HashSet::new();
+    for (r, found_in) in rels {
+        if let Some(oid) = r.get("ObjectId")
+            && !seen.insert(oid)
+        {
+            continue;
+        }
+        let project_of = |field: &str, act: &str| {
+            r.get(field)
+                .or_else(|| r.get(act).and_then(|a| act_proj.get(a).copied()))
+                .unwrap_or(found_in)
+        };
+        let succ_proj = project_of("SuccessorProjectObjectId", "SuccessorActivityObjectId");
+        let pred_proj = project_of("PredecessorProjectObjectId", "PredecessorActivityObjectId");
+        pred.row(&[
+            ("task_pred_id", text(r.get("ObjectId"))),
+            ("task_id", text(r.get("SuccessorActivityObjectId"))),
+            ("pred_task_id", text(r.get("PredecessorActivityObjectId"))),
+            ("proj_id", succ_proj.into()),
+            ("pred_proj_id", pred_proj.into()),
+            ("pred_type", rel_type(r.get("Type")).into()),
+            ("lag_hr_cnt", text(r.get("Lag").or(Some("0")))),
+        ]);
     }
     let mut tables = vec![cal.0, proj.0, wbs.0, rsrc.0, rate.0];
     if !atype.0.rows.is_empty() {

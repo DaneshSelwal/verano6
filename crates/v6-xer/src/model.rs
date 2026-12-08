@@ -4,12 +4,12 @@ use crate::calendar::{apply_clndr_data, to_clndr_data};
 use crate::{Encoding, Table, XerError, XerFile};
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use std::collections::{HashMap, HashSet};
-use v6_core::calendar::prev;
+use v6_core::calendar::{next, prev};
 use v6_core::{
     Activity, ActivityKind, Assignment, Calendar, CodeType, CodeValue, Constraint, ConstraintKind,
-    CriticalBy, FloatKind, LagCalendar, LevelKey, LevelSettings, MAX_WORK_DAYS, ProgressLogic,
-    Project, ReferenceDates, RelType, Relationship, Resource, ResourceKind, Schedule,
-    ScheduleOptions, Status, Wbs,
+    CriticalBy, ExternalDates, ExternalLink, FloatKind, LagCalendar, LevelKey, LevelSettings,
+    MAX_WORK_DAYS, ProgressLogic, Project, ReferenceDates, RelType, Relationship, Resource,
+    ResourceKind, Schedule, ScheduleOptions, Status, Wbs,
 };
 use v6_cpm::ScheduleResult;
 
@@ -431,7 +431,17 @@ fn load_options(
         fp.max_paths = 0;
     }
     fp.end = id(st.get(r, "key_activity_for_multiple_longest_paths"));
+    o.ignore_external = st
+        .get(r, "sched_outer_depend_type")
+        .is_some_and(ignores_other_projects);
     o
+}
+
+/// SCHEDOPTIONS.sched_outer_depend_type: P6 writes `SD_Both` to use
+/// relationships to and from other projects and `SD_None` to ignore them.
+fn ignores_other_projects(code: &str) -> bool {
+    let c = code.to_ascii_lowercase();
+    c.contains("none") || c.contains("ignore")
 }
 
 /// Write the schedule options back, changing only values that differ from
@@ -528,6 +538,20 @@ fn store_options(x: &mut XerFile, s: &Schedule) {
             i,
             "key_activity_for_multiple_longest_paths",
             fp.end.map(|e| e.to_string()).unwrap_or_default(),
+        );
+    }
+    if get(st, "sched_outer_depend_type").is_some_and(|c| ignores_other_projects(&c))
+        != o.ignore_external
+    {
+        st.set(
+            i,
+            "sched_outer_depend_type",
+            if o.ignore_external {
+                "SD_None"
+            } else {
+                "SD_Both"
+            }
+            .into(),
         );
     }
     if get(st, "sched_float_type").map(|c| float_kind(&c)) != Some(o.float) {
@@ -746,6 +770,13 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
         if reference != ReferenceDates::default() {
             a.reference = Some(reference);
         }
+        let external = ExternalDates {
+            early_start: start_date(tt.get(r, "external_early_start_date")),
+            late_finish: finish_date(tt.get(r, "external_late_end_date")),
+        };
+        if external != ExternalDates::default() {
+            s.external.insert(tid, external);
+        }
         s.activities.push(a);
     }
     s.hours.durations.extend(exact_durations);
@@ -793,7 +824,161 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
     }
     load_resources(x, &mut s, &hpd, default_hpd);
     load_codes(x, &mut s);
+    load_external(x, &mut s, &hpd, default_hpd);
     Ok(s)
+}
+
+/// Links to and from activities in other projects. Where P6 stored no
+/// external dates for an activity but the other project is in the file, the
+/// dates are worked out from the dates P6 last gave the other activity.
+fn load_external(x: &XerFile, s: &mut Schedule, hpd: &HashMap<u64, f64>, default_hpd: f64) {
+    let (Some(rt), Some(tt)) = (x.table("TASKPRED"), x.table("TASK")) else {
+        return;
+    };
+    let ours: HashMap<u64, usize> = s
+        .activities
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id, i))
+        .collect();
+    let mut links = Vec::new();
+    for r in &rt.rows {
+        let (Some(succ), Some(pred)) = (id(rt.get(r, "task_id")), id(rt.get(r, "pred_task_id")))
+        else {
+            continue;
+        };
+        let (mine, other, from_other) = match (ours.get(&succ), ours.get(&pred)) {
+            (Some(&i), None) => (i, pred, true),
+            (None, Some(&i)) => (i, succ, false),
+            _ => continue,
+        };
+        let kind = match rt.get(r, "pred_type").unwrap_or("PR_FS") {
+            "PR_SS" => RelType::StartToStart,
+            "PR_FF" => RelType::FinishToFinish,
+            "PR_SF" => RelType::StartToFinish,
+            _ => RelType::FinishToStart,
+        };
+        let a = &s.activities[mine];
+        let h = a
+            .calendar
+            .and_then(|c| hpd.get(&c).copied())
+            .unwrap_or(default_hpd);
+        let lag_days = num(rt.get(r, "lag_hr_cnt"))
+            .map(|v| ((v / h).round() as i64).clamp(-MAX_WORK_DAYS, MAX_WORK_DAYS))
+            .unwrap_or(0);
+        links.push((mine, other, from_other, kind, lag_days));
+    }
+    if links.is_empty() {
+        return;
+    }
+    let wanted: HashSet<u64> = links.iter().map(|l| l.1).collect();
+    let others: HashMap<u64, &Vec<String>> = tt
+        .rows
+        .iter()
+        .filter_map(|r| id(tt.get(r, "task_id")).map(|t| (t, r)))
+        .filter(|(t, _)| wanted.contains(t))
+        .collect();
+    let project_names: HashMap<u64, String> = x
+        .table("PROJECT")
+        .map(|pt| {
+            pt.rows
+                .iter()
+                .filter_map(|r| {
+                    Some((
+                        id(pt.get(r, "proj_id"))?,
+                        pt.get(r, "proj_short_name").unwrap_or("").to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let stored: HashSet<u64> = s.external.keys().copied().collect();
+    let mut derived: HashMap<u64, ExternalDates> = HashMap::new();
+    for &(mine, other, from_other, kind, lag) in &links {
+        let a = &s.activities[mine];
+        let row = others.get(&other);
+        let get = |f: &str| row.and_then(|r| tt.get(r, f));
+        s.external_links.push(ExternalLink {
+            activity: a.id,
+            other_project: id(get("proj_id"))
+                .and_then(|p| project_names.get(&p).cloned())
+                .unwrap_or_default(),
+            other_code: get("task_code").unwrap_or("").into(),
+            other_name: get("task_name").unwrap_or("").into(),
+            from_other,
+            kind,
+            lag_days: lag,
+        });
+        if row.is_none() || stored.contains(&a.id) || a.status == Status::Completed {
+            continue;
+        }
+        let done = get("status_code") == Some("TK_Complete");
+        let started = start_date(get("act_start_date"));
+        let finished = finish_date(get("act_end_date"));
+        let cal = s.calendar_for(a);
+        let d = match a.status {
+            Status::InProgress => a.remaining_days,
+            _ => a.duration_days,
+        }
+        .max(0);
+        let e = derived.entry(a.id).or_default();
+        if from_other {
+            let Some(ps) = started.or(start_date(get("early_start_date"))) else {
+                continue;
+            };
+            let pf = finished
+                .or(finish_date(get("early_end_date")))
+                .unwrap_or(ps);
+            let after = |t: NaiveDate| cal.snap_start(cal.add_work_days(cal.snap_start(t), lag));
+            // Earliest start, or for finish links the earliest finish.
+            let es = match kind {
+                RelType::FinishToStart => after(next(pf)),
+                RelType::StartToStart => after(ps),
+                RelType::FinishToFinish | RelType::StartToFinish => {
+                    let t = if kind == RelType::FinishToFinish {
+                        next(pf)
+                    } else {
+                        ps
+                    };
+                    let finish = cal.add_work_days(cal.snap_start(t), lag);
+                    cal.snap_start(cal.add_work_days(finish, -d))
+                }
+            };
+            e.early_start = Some(e.early_start.map_or(es, |x| x.max(es)));
+        } else {
+            if done {
+                continue;
+            }
+            let Some(ls) = start_date(get("late_start_date")) else {
+                continue;
+            };
+            let lf = finish_date(get("late_end_date")).unwrap_or(ls);
+            let before = |t: NaiveDate| cal.add_work_days(t, -lag);
+            // Latest (exclusive) finish.
+            let fe = match kind {
+                RelType::FinishToStart => before(ls),
+                RelType::FinishToFinish => before(next(lf)),
+                RelType::StartToStart | RelType::StartToFinish => {
+                    if started.is_some() {
+                        continue;
+                    }
+                    let t = if kind == RelType::StartToStart {
+                        ls
+                    } else {
+                        next(lf)
+                    };
+                    cal.add_work_days(before(t), d)
+                }
+            };
+            let lf = cal.last_work_day(fe);
+            e.late_finish = Some(e.late_finish.map_or(lf, |x| x.min(lf)));
+        }
+    }
+    for (k, e) in derived {
+        if e != ExternalDates::default() {
+            s.external.insert(k, e);
+        }
+    }
 }
 
 /// ACTVTYPE, ACTVCODE and TASKACTV: activity code types (global ones and

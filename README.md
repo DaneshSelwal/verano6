@@ -92,6 +92,7 @@
 - **Baselines:** *Project → Set baseline* freezes today's dates. Baseline bars appear under the current bars, and the **BL Var** column shows finish variance in days. The baseline is kept in a small `.v6baseline` file next to the XER.
 - **Calendars:** *Project → Calendars* edits each calendar's work week, hours per day, holidays and extra work days, and any activity's calendar can be changed in its details. Calendars you don't change keep P6's exact data.
 - **Multiple float paths:** *Group by → Float path* splits the work leading to the last activity (or one you pick) into paths, most critical first, ranked by total or free float as in P6. Settings live in *Project → Schedule options* and are saved to the XER with each activity's path and order.
+- **Links between projects:** links to activities in other projects hold this project's activities as in P6, through their external early start and late finish dates. V6 uses the dates P6 stored, or works them out from the other project's last P6 dates when it's in the same file. The details pane lists these links and dates, saving keeps them, and *Schedule options* can ignore them as P6 can.
 - **Activity codes:** read from P6 (ACTVTYPE, ACTVCODE, TASKACTV), shown and edited in the activity details, and saved back.
 - **Group & sort:** group the table by WBS, by any activity code, or not at all; sort by start, finish, total float, ID, name or duration, ascending or descending.
 - **Print and PDF:** *File → Print…* (⌘P / Ctrl+P) opens the Gantt chart as a PDF ready to print; *File → Export PDF…* saves it. It prints exactly what the table shows (grouping, sort, filter, collapsed bands) on A4, A3, Letter or Tabloid, with a title block, timescale, baseline bars, legend and page numbers. From the command line: `v6 file.xer --pdf out.pdf [--paper a4] [--group Responsibility]`.
@@ -112,7 +113,7 @@
   - Values you didn't touch keep P6's exact text, so part-day durations survive a save.
   - Part-day durations and lags are scheduled in hours and shown as decimals (1.5d), as in P6. You can type part-day durations too; they are saved in hours.
 - **New XER files** can be created from schedules built in V6, such as the demo project.
-- **P6 XML import:** *File → Open…* also reads P6 XML exports (APIBusinessObjects): calendars, WBS, activities, relationships, constraints, resources, assignments and activity codes, for every project in the file. Saving writes a new XER beside the XML; the XML itself is never overwritten.
+- **P6 XML import:** *File → Open…* also reads P6 XML exports (APIBusinessObjects): calendars with their working hours and holidays, WBS, activities, relationships (including links between projects), constraints, resources, assignments, activity codes, schedule options and leveling settings, for every project in the file. All 12 projects of the training XML match P6, as the XER does. Saving writes a new XER beside the XML; the XML itself is never overwritten.
 - Drag and drop an `.xer` or `.xml` file onto the window to open it.
 
 ## Install
@@ -238,13 +239,13 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 
 - **Time units:** scheduling works in half hours. Each day's working hours come from P6's calendar (start time and length per weekday and per exception); a lunch break is counted as part of one block, which can move a time of day but not a date. Dates are shown without times.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
-- **Links between projects:** external (cross-project) links are not supported.
+- **Links between projects:** V6 opens one project at a time, so a link to another project acts through the activity's external dates rather than scheduling both projects together. These links are shown and kept, but can't be added or edited in V6.
 - **Resource details:** resource-dependent activities work on their first resource's calendar; each assignment's own calendar, driving/non-driving flags, curves and time-varying limits are not used.
 - **Leveling priority:** there's no activity priority field to sort on yet.
-- **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
+- **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows.
 - **File formats:** P6 XML is read but not written (saving creates an XER). New XER files created in V6 haven't yet been tested importing into P6.
 
-**Next up:** P6 XML import, and signed release builds.
+**Next up:** signed release builds, and checking V6's saved XER files in P6.
 
 ## Clean-room statement
 

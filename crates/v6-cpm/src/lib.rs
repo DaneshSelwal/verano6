@@ -396,6 +396,10 @@ pub(crate) fn run(
                 _ => {}
             }
         }
+        // A predecessor in another project.
+        if let Some(d) = s.external_dates(a.id).and_then(|e| e.early_start) {
+            start = start.max(d);
+        }
         if let Some(m) = mandatory {
             start = m;
         }
@@ -708,6 +712,10 @@ pub(crate) fn run(
                 }
                 _ => {}
             }
+        }
+        // A successor in another project.
+        if let Some(d) = s.external_dates(a.id).and_then(|e| e.late_finish) {
+            finish = finish.min(next(d));
         }
 
         match a.kind {

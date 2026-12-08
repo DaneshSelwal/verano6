@@ -79,6 +79,11 @@ pub(crate) fn fits(s: &Schedule) -> bool {
             .all(ok)
                 && a.constraints.iter().filter_map(|c| c.date.as_ref()).all(ok)
         })
+        && s.external
+            .values()
+            .flat_map(|e| [e.early_start, e.late_finish])
+            .flatten()
+            .all(|d| ok(&d))
 }
 
 /// Copy `s` onto the slot timeline.
@@ -160,6 +165,10 @@ pub(crate) fn to_slots(s: &Schedule) -> (Schedule, Ctx) {
                     at_work(d)
                 }
             });
+        }
+        if let Some(x) = v.external.get_mut(&src.id) {
+            x.early_start = x.early_start.map(at_work);
+            x.late_finish = x.late_finish.map(at_end);
         }
     }
     let project_w = width_of(s.default_calendar());

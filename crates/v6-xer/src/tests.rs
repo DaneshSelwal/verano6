@@ -610,6 +610,14 @@ fn p6_xml_import() {
     assert!(b.reference.is_some());
     assert_eq!(s.activity(102).unwrap().kind, ActivityKind::FinishMilestone);
     assert_eq!(s.relationships.len(), 2);
+    assert_eq!(s.external_links.len(), 1);
+    assert_eq!(
+        (
+            s.external_links[0].other_project.as_str(),
+            s.external_links[0].other_code.as_str()
+        ),
+        ("OTHER", "B1")
+    );
     assert_eq!(s.relationships[1].kind, RelType::FinishToFinish);
     assert_eq!(s.relationships[1].lag_days, 2);
     assert_eq!(s.resources[0].name, "Carpenters & joiners");
@@ -639,6 +647,10 @@ fn p6_xml_import() {
             o.level.priority,
             vec![(LevelKey::TotalFloat, true), (LevelKey::ActivityId, false)]
         );
+        // The top-level link from project 1's handover to project 2.
+        assert_eq!(o.external_links.len(), 1);
+        assert_eq!(o.external_links[0].other_code, "M9000");
+        assert!(o.external_links[0].from_other);
         // Project 1 gives no options: P6's defaults.
         assert_eq!(s.options.progress, ProgressLogic::RetainedLogic);
         assert_eq!(s.level.resources, None);
@@ -790,4 +802,85 @@ fn p6_work_times_set_each_days_hours() {
     );
     let back = load_schedule(&XerFile::parse(&new_xer(&s, None).to_bytes()).unwrap()).unwrap();
     assert_eq!(back.calendars[0].work_times, s.calendars[0].work_times);
+}
+
+#[test]
+fn links_to_other_projects() {
+    // MAIN: A (5 d) → B (2 d), and C (1 d). SUPPLY: X, Y, as P6 last
+    // scheduled them. X → A is FS + 1 day, B → Y is FS, X → C is FS but C
+    // has an external early start stored by P6, which wins.
+    let xer = "ERMHDR\t20.12\n\
+%T\tCALENDAR\n%F\tclndr_id\tclndr_name\tday_hr_cnt\n%R\t1\tStd\t8\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\tclndr_id\n\
+%R\t1\tMAIN\t2026-03-02 08:00\t1\n%R\t2\tSUPPLY\t2026-03-02 08:00\t1\n\
+%T\tSCHEDOPTIONS\n%F\tschedoptions_id\tproj_id\tsched_outer_depend_type\n%R\t1\t1\tSD_Both\n\
+%T\tTASK\n%F\ttask_id\tproj_id\tclndr_id\ttask_code\ttask_name\tstatus_code\ttarget_drtn_hr_cnt\tremain_drtn_hr_cnt\tearly_start_date\tearly_end_date\tlate_start_date\tlate_end_date\texternal_early_start_date\n\
+%R\t10\t1\t1\tA\tFit-out\tTK_NotStart\t40\t40\t\t\t\t\t\n\
+%R\t11\t1\t1\tB\tHandover\tTK_NotStart\t16\t16\t\t\t\t\t\n\
+%R\t12\t1\t1\tC\tSigns\tTK_NotStart\t8\t8\t\t\t\t\t2026-03-10 08:00\n\
+%R\t20\t2\t1\tX\tDeliver units\tTK_NotStart\t24\t24\t2026-03-02 08:00\t2026-03-04 16:00\t2026-03-02 08:00\t2026-03-04 16:00\t\n\
+%R\t21\t2\t1\tY\tOccupy\tTK_NotStart\t8\t8\t2026-03-12 08:00\t2026-03-12 16:00\t2026-03-12 08:00\t2026-03-12 16:00\t\n\
+%T\tTASKPRED\n%F\ttask_pred_id\ttask_id\tpred_task_id\tproj_id\tpred_proj_id\tpred_type\tlag_hr_cnt\n\
+%R\t1\t11\t10\t1\t1\tPR_FS\t0\n%R\t2\t10\t20\t1\t2\tPR_FS\t8\n\
+%R\t3\t21\t11\t2\t1\tPR_FS\t0\n%R\t4\t12\t20\t1\t2\tPR_FS\t0\n%E\n";
+    let x = XerFile::parse(xer.as_bytes()).unwrap();
+    let s = load_project(&x, 1).unwrap();
+    assert_eq!(s.activities.len(), 3);
+    assert_eq!(s.relationships.len(), 1, "only links inside MAIN");
+    assert_eq!(s.external_links.len(), 3);
+    let l = s.external_links.iter().find(|l| l.activity == 10).unwrap();
+    assert_eq!(
+        (
+            l.other_project.as_str(),
+            l.other_code.as_str(),
+            l.from_other
+        ),
+        ("SUPPLY", "X", true)
+    );
+    assert_eq!((l.kind, l.lag_days), (RelType::FinishToStart, 1));
+    let out = s.external_links.iter().find(|l| l.activity == 11).unwrap();
+    assert_eq!((out.other_code.as_str(), out.from_other), ("Y", false));
+
+    // X finishes Wednesday; a day's lag lets A start Friday. Y starts the
+    // next Thursday, so B must finish by Wednesday.
+    assert_eq!(s.external[&10].early_start, Some(d("2026-03-06")));
+    assert_eq!(s.external[&11].late_finish, Some(d("2026-03-11")));
+    assert_eq!(s.external[&12].early_start, Some(d("2026-03-10")));
+
+    let r = v6_cpm::schedule(&s).unwrap();
+    assert_eq!(r.activities[&10].start, d("2026-03-06"));
+    // B: Fri 13th – Mon 16th, three days later than Y needs.
+    assert_eq!(r.activities[&11].finish, d("2026-03-16"));
+    assert_eq!(r.activities[&11].total_float, Some(-3));
+    assert_eq!(r.activities[&12].start, d("2026-03-10"));
+
+    // Saving keeps the links to SUPPLY and the option; ignoring other
+    // projects is saved as P6 writes it.
+    let mut y = x.clone();
+    let mut s2 = s.clone();
+    s2.options.ignore_external = true;
+    update_xer(&mut y, &s2, &v6_cpm::schedule(&s2).unwrap());
+    let y = XerFile::parse(&y.to_bytes()).unwrap();
+    assert_eq!(y.table("TASKPRED").unwrap().rows.len(), 4);
+    let st = y.table("SCHEDOPTIONS").unwrap();
+    assert_eq!(
+        st.get(&st.rows[0], "sched_outer_depend_type"),
+        Some("SD_None")
+    );
+    let back = load_project(&y, 1).unwrap();
+    assert!(back.options.ignore_external);
+    assert_eq!(back.external_links.len(), 3);
+    let r = v6_cpm::schedule(&back).unwrap();
+    assert_eq!(r.activities[&10].start, d("2026-03-02"));
+    assert_eq!(r.activities[&11].total_float, Some(0));
+    // Deleting A drops its links, the one to SUPPLY included.
+    let mut z = x.clone();
+    let mut s3 = s.clone();
+    s3.activities.retain(|a| a.id != 10);
+    s3.relationships.clear();
+    update_xer(&mut z, &s3, &v6_cpm::schedule(&s3).unwrap());
+    assert_eq!(z.table("TASKPRED").unwrap().rows.len(), 2);
+    // SUPPLY sees the same links from its side.
+    let other = load_project(&x, 2).unwrap();
+    assert_eq!(other.external_links.len(), 3);
 }

@@ -409,6 +409,9 @@ pub struct ScheduleOptions {
     pub ss_lag_from_early_start: bool,
     /// Multiple float paths (P6's "calculate multiple float paths").
     pub float_paths: FloatPaths,
+    /// Ignore relationships to and from other projects (their external
+    /// dates no longer hold activities back).
+    pub ignore_external: bool,
 }
 
 /// Settings for multiple float paths.
@@ -447,6 +450,7 @@ impl Default for ScheduleOptions {
             use_expected_finish: true,
             ss_lag_from_early_start: true,
             float_paths: FloatPaths::default(),
+            ignore_external: false,
         }
     }
 }
@@ -565,6 +569,38 @@ pub struct Schedule {
     pub code_values: Vec<CodeValue>,
     /// Part-day durations and lags, in hours, as read from P6.
     pub hours: ExactHours,
+    /// Dates set by links to activities in other projects.
+    pub external: HashMap<ActivityId, ExternalDates>,
+    /// Links to and from activities in other projects.
+    pub external_links: Vec<ExternalLink>,
+}
+
+/// Limits from activities in other projects, as P6's external early start
+/// and external late finish: the activity can't start before the first, and
+/// must finish by the second for the other project to keep its dates. They
+/// act like a "start on or after" and a "finish on or before" constraint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExternalDates {
+    pub early_start: Option<NaiveDate>,
+    /// Inclusive.
+    pub late_finish: Option<NaiveDate>,
+}
+
+/// A relationship between one of this project's activities and an activity
+/// in another project. V6 schedules one project at a time, so the link acts
+/// through the activity's [`ExternalDates`]; it is kept in the file as is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalLink {
+    /// This project's activity.
+    pub activity: ActivityId,
+    /// The other activity's project, ID and name, where the file has them.
+    pub other_project: String,
+    pub other_code: String,
+    pub other_name: String,
+    /// The other activity is the predecessor; otherwise the successor.
+    pub from_other: bool,
+    pub kind: RelType,
+    pub lag_days: i64,
 }
 
 /// Durations and lags that aren't whole days, kept in hours so they can be
@@ -614,7 +650,18 @@ impl Schedule {
             code_types: Vec::new(),
             code_values: Vec::new(),
             hours: ExactHours::default(),
+            external: HashMap::new(),
+            external_links: Vec::new(),
         }
+    }
+
+    /// An activity's dates from other projects, unless the options say to
+    /// ignore them.
+    pub fn external_dates(&self, id: ActivityId) -> Option<&ExternalDates> {
+        if self.options.ignore_external {
+            return None;
+        }
+        self.external.get(&id)
     }
 
     pub fn resource(&self, id: ResourceId) -> Option<&Resource> {

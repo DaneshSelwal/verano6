@@ -608,3 +608,48 @@ fn leveling_shares_a_resource_by_the_hour() {
         assert_eq!(l.activities[&id], plain.activities[&id]);
     }
 }
+
+#[test]
+fn dates_from_other_projects_hold_activities() {
+    // A (3 days) → B (2 days). A predecessor in another project lets A
+    // start no earlier than Wednesday; a successor there needs B finished
+    // by the following Monday.
+    let mut s = project();
+    s.activities.push(act(1, 3));
+    s.activities.push(act(2, 2));
+    s.relationships.push(fs(1, 2));
+    s.external.insert(
+        1,
+        v6_core::ExternalDates {
+            early_start: Some(d("2026-01-07")),
+            late_finish: None,
+        },
+    );
+    s.external.insert(
+        2,
+        v6_core::ExternalDates {
+            early_start: None,
+            late_finish: Some(d("2026-01-12")),
+        },
+    );
+    let r = schedule(&s).unwrap();
+    // A: Wed–Fri; B: Mon–Tue, a day past the other project's need.
+    assert_eq!(r.activities[&1].start, d("2026-01-07"));
+    assert_eq!(r.activities[&2].finish, d("2026-01-13"));
+    assert_eq!(r.activities[&2].late_finish_date, d("2026-01-12"));
+    assert_eq!(r.activities[&2].total_float, Some(-1));
+    assert_eq!(r.activities[&1].total_float, Some(-1));
+    // Whole-day scheduling gives the same.
+    s.project.data_date = d("1800-01-06");
+    s.external.get_mut(&1).unwrap().early_start = Some(d("1800-01-08"));
+    s.external.get_mut(&2).unwrap().late_finish = Some(d("1800-01-13"));
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&1].start, d("1800-01-08"));
+    assert_eq!(r.activities[&2].total_float, Some(-1));
+
+    // Ignoring other projects drops both limits.
+    s.options.ignore_external = true;
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&1].start, d("1800-01-06"));
+    assert_eq!(r.activities[&2].total_float, Some(0));
+}

@@ -47,6 +47,7 @@ pub const TOPICS: &[Topic] = &[
             "• Progress: activities with actual dates are scheduled from the data date using retained logic or progress override (Project → Schedule options…).",
             "• Critical activities are those with total float at or below the limit, or on the longest path, as set in Schedule options.",
             "• Level-of-effort and WBS-summary activities stretch to cover the work they follow.",
+            "• Links to other projects: V6 opens one project at a time, so such a link holds the activity through its external early start or late finish date, as P6 does when the other project is closed. The details pane lists these links (in italics) and dates. Schedule options… can ignore them.",
             "If the schedule has a loop (A → B → A), scheduling stops and the message names the activities in the loop.",
         ],
     },

@@ -1474,6 +1474,24 @@ impl V6App {
                                     ui.label("Calendar");
                                     ui.label(&cal.name);
                                     ui.end_row();
+                                    if let Some(x) = doc.schedule.external.get(&a.id) {
+                                        let off = if doc.schedule.options.ignore_external {
+                                            " (ignored)"
+                                        } else {
+                                            ""
+                                        };
+                                        let tip = "Set by a link to another project";
+                                        if let Some(d) = x.early_start {
+                                            ui.label("External early start").on_hover_text(tip);
+                                            ui.label(format!("{}{off}", f(d)));
+                                            ui.end_row();
+                                        }
+                                        if let Some(d) = x.late_finish {
+                                            ui.label("External late finish").on_hover_text(tip);
+                                            ui.label(format!("{}{off}", f(d)));
+                                            ui.end_row();
+                                        }
+                                    }
                                     if let Some(rf) = &a.reference {
                                         ui.label("P6 start / finish");
                                         let g = |d: Option<chrono::NaiveDate>| {
@@ -1558,6 +1576,35 @@ impl V6App {
                                         {
                                             remove = Some(ri);
                                         }
+                                        ui.end_row();
+                                    }
+                                    // Links to other projects: shown, kept, not edited.
+                                    for l in sch
+                                        .external_links
+                                        .iter()
+                                        .filter(|l| l.activity == sel && l.from_other == is_pred)
+                                    {
+                                        let code = if l.other_code.is_empty() {
+                                            "?"
+                                        } else {
+                                            &l.other_code
+                                        };
+                                        ui.label(RichText::new(code).italics());
+                                        let project = if l.other_project.is_empty() {
+                                            "another project".to_string()
+                                        } else {
+                                            l.other_project.clone()
+                                        };
+                                        ui.label(format!("{}  ({project})", l.other_name))
+                                            .on_hover_text(
+                                                "In another project. V6 keeps this link in the \
+                                                 file; its effect shows as this activity's \
+                                                 external dates.",
+                                            );
+                                        ui.label(l.kind.code());
+                                        ui.label(format!("{} d", l.lag_days));
+                                        ui.label(RichText::new("other project").weak());
+                                        ui.label("");
                                         ui.end_row();
                                     }
                                 });
@@ -1946,6 +1993,16 @@ impl V6App {
                     .changed();
                 changed |= ui
                     .checkbox(&mut o.use_expected_finish, "Use expected finish dates")
+                    .changed();
+                changed |= ui
+                    .checkbox(
+                        &mut o.ignore_external,
+                        "Ignore relationships to and from other projects",
+                    )
+                    .on_hover_text(
+                        "Links to other projects set external early start and late finish \
+                         dates; ignored, they no longer hold activities back",
+                    )
                     .changed();
                 ui.add_space(6.0);
                 ui.strong("Multiple float paths");
