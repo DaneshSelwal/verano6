@@ -76,6 +76,8 @@
 
 ![Grouped by activity code](docs/codes.png)
 
+![Multiple float paths](docs/float-paths.png)
+
 ### Editing
 
 - **Add and delete activities.**
@@ -89,6 +91,7 @@
 - **Constraints:** add, change and remove primary and secondary constraints; they are saved back to the XER.
 - **Baselines:** *Project → Set baseline* freezes today's dates. Baseline bars appear under the current bars, and the **BL Var** column shows finish variance in days. The baseline is kept in a small `.v6baseline` file next to the XER.
 - **Calendars:** *Project → Calendars* edits each calendar's work week, hours per day, holidays and extra work days, and any activity's calendar can be changed in its details. Calendars you don't change keep P6's exact data.
+- **Multiple float paths:** *Group by → Float path* splits the work leading to the last activity (or one you pick) into paths, most critical first, ranked by total or free float as in P6. Settings live in *Project → Schedule options* and are saved to the XER with each activity's path and order.
 - **Activity codes:** read from P6 (ACTVTYPE, ACTVCODE, TASKACTV), shown and edited in the activity details, and saved back.
 - **Group & sort:** group the table by WBS, by any activity code, or not at all; sort by start, finish, total float, ID, name or duration, ascending or descending.
 - **Print and PDF:** *File → Print…* (⌘P / Ctrl+P) opens the Gantt chart as a PDF ready to print; *File → Export PDF…* saves it. It prints exactly what the table shows (grouping, sort, filter, collapsed bands) on A4, A3, Letter or Tabloid, with a title block, timescale, baseline bars, legend and page numbers. From the command line: `v6 file.xer --pdf out.pdf [--paper a4] [--group Responsibility]`.
@@ -235,7 +238,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 
 - **Time units:** scheduling works in half hours, with each calendar's working hours assumed to start at 08:00 (P6's own start and end times within the day aren't read). Dates are shown without times. Leveling works in whole days.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
-- **Float paths and links:** multiple float paths and external (cross-project) links are not supported.
+- **Links between projects:** external (cross-project) links are not supported.
 - **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.
 - **Leveling priority:** there's no activity priority field to sort on yet.
 - **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.

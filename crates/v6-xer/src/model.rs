@@ -415,6 +415,21 @@ fn load_options(
     if let Some(b) = flag(st.get(r, "sched_lag_early_start_flag")) {
         o.ss_lag_from_early_start = b;
     }
+    let fp = &mut o.float_paths;
+    if let Some(b) = flag(st.get(r, "enable_multiple_longest_path_calc")) {
+        fp.enabled = b;
+    }
+    if let Some(b) = flag(st.get(r, "use_total_float_multiple_longest_paths")) {
+        fp.by_total_float = b;
+    }
+    let limited = flag(st.get(r, "limit_multiple_longest_path_calc")).unwrap_or(true);
+    if let Some(m) = num(st.get(r, "max_multiple_longest_path")) {
+        fp.max_paths = m.clamp(0.0, 10_000.0) as u32;
+    }
+    if !limited {
+        fp.max_paths = 0;
+    }
+    fp.end = id(st.get(r, "key_activity_for_multiple_longest_paths"));
     o
 }
 
@@ -487,6 +502,32 @@ fn store_options(x: &mut XerFile, s: &Schedule) {
         if flag(get(st, field).as_deref()) != Some(value) {
             st.set(i, field, yn(value));
         }
+    }
+    let fp = o.float_paths;
+    for (field, value) in [
+        ("enable_multiple_longest_path_calc", fp.enabled),
+        ("use_total_float_multiple_longest_paths", fp.by_total_float),
+        ("limit_multiple_longest_path_calc", fp.max_paths > 0),
+    ] {
+        let was = flag(get(st, field).as_deref());
+        // Unset fields stay unset while they hold P6's default.
+        let default = field != "enable_multiple_longest_path_calc";
+        if was != Some(value) && !(was.is_none() && value == default) {
+            st.set(i, field, yn(value));
+        }
+    }
+    if fp.max_paths > 0
+        && num(get(st, "max_multiple_longest_path").as_deref()) != Some(fp.max_paths as f64)
+        && !(fp.max_paths == 10 && get(st, "max_multiple_longest_path").is_none())
+    {
+        st.set(i, "max_multiple_longest_path", fp.max_paths.to_string());
+    }
+    if id(get(st, "key_activity_for_multiple_longest_paths").as_deref()) != fp.end {
+        st.set(
+            i,
+            "key_activity_for_multiple_longest_paths",
+            fp.end.map(|e| e.to_string()).unwrap_or_default(),
+        );
     }
     if get(st, "sched_float_type").map(|c| float_kind(&c)) != Some(o.float) {
         st.set(i, "sched_float_type", float_code(o.float).into());
@@ -1344,6 +1385,11 @@ pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
         return;
     };
     let by_id: HashMap<u64, &Activity> = s.activities.iter().map(|a| (a.id, a)).collect();
+    let paths = s
+        .options
+        .float_paths
+        .enabled
+        .then(|| v6_cpm::paths::float_paths(s, r));
     for i in 0..tt.rows.len() {
         let Some(a) = id(tt.get(&tt.rows[i], "task_id")).and_then(|t| by_id.get(&t)) else {
             continue;
@@ -1352,14 +1398,22 @@ pub fn update_xer(x: &mut XerFile, s: &Schedule, r: &ScheduleResult) {
         let Some(res) = r.activities.get(&a.id) else {
             continue;
         };
+        if let Some(paths) = &paths {
+            let (p, k) = paths
+                .get(&a.id)
+                .map(|&(p, k)| (p.to_string(), k.to_string()))
+                .unwrap_or_default();
+            tt.set(i, "float_path", p);
+            tt.set(i, "float_path_order", k);
+        }
         if a.status != Status::Completed {
             tt.set(i, "early_start_date", fmt_start(res.start));
             tt.set(i, "early_end_date", fmt_finish(res.finish));
             tt.set(i, "late_start_date", fmt_start(res.late_start_date));
             tt.set(i, "late_end_date", fmt_finish(res.late_finish_date));
         }
-        if let Some(tf) = res.total_float {
-            tt.set(i, "total_float_hr_cnt", hours(tf as f64, hpd));
+        if let Some(tf) = res.total_float_exact.or(res.total_float.map(|f| f as f64)) {
+            tt.set(i, "total_float_hr_cnt", hours(tf, hpd));
         }
         if let Some(ff) = res.free_float {
             tt.set(i, "free_float_hr_cnt", hours(ff as f64, hpd));

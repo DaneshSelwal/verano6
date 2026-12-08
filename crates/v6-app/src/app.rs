@@ -162,6 +162,8 @@ impl V6App {
         if let (Some(g), Some(doc)) = (launch.group, app.doc.as_mut()) {
             doc.layout.group = if g.eq_ignore_ascii_case("none") {
                 Grouping::None
+            } else if g.eq_ignore_ascii_case("float path") || g.eq_ignore_ascii_case("floatpath") {
+                Grouping::FloatPath
             } else {
                 doc.schedule
                     .code_types
@@ -979,6 +981,7 @@ impl V6App {
             let group_label = |g: Grouping| match g {
                 Grouping::Wbs => "WBS".to_string(),
                 Grouping::None => "No grouping".to_string(),
+                Grouping::FloatPath => "Float path".to_string(),
                 Grouping::Code(t) => doc
                     .schedule
                     .code_types
@@ -995,6 +998,8 @@ impl V6App {
                     for t in &doc.schedule.code_types {
                         ui.selectable_value(&mut group, Grouping::Code(t.id), &t.name);
                     }
+                    ui.selectable_value(&mut group, Grouping::FloatPath, "Float path")
+                        .on_hover_text("Multiple float paths, most critical first (Project → Schedule options)");
                     ui.selectable_value(&mut group, Grouping::None, "No grouping");
                 });
             doc.layout.group = group;
@@ -1417,11 +1422,16 @@ impl V6App {
                                     ui.end_row();
                                     ui.label("Total float");
                                     ui.label(
-                                        r.total_float
-                                            .map(|v| format!("{v} d"))
+                                        r.total_float_exact
+                                            .map(|v| format!("{} d", crate::doc::days_text(v)))
                                             .unwrap_or("—".into()),
                                     );
                                     ui.end_row();
+                                    if let Some((p, k)) = doc.float_path(a.id) {
+                                        ui.label("Float path");
+                                        ui.label(format!("{p} (order {k})"));
+                                        ui.end_row();
+                                    }
                                     ui.label("Free float");
                                     ui.label(
                                         r.free_float
@@ -1775,6 +1785,7 @@ impl V6App {
     }
 
     fn options_window(&mut self, ctx: &egui::Context) {
+        let selected = self.selected;
         let Some(doc) = self.doc.as_mut() else { return };
         let mut open = self.show_options;
         let mut changed = false;
@@ -1904,6 +1915,46 @@ impl V6App {
                 changed |= ui
                     .checkbox(&mut o.use_expected_finish, "Use expected finish dates")
                     .changed();
+                ui.add_space(6.0);
+                ui.strong("Multiple float paths");
+                let fp = &mut o.float_paths;
+                changed |= ui
+                    .checkbox(&mut fp.enabled, "Calculate float paths and save them with the project")
+                    .on_hover_text("Group by → Float path shows them at any time")
+                    .changed();
+                ui.horizontal(|ui| {
+                    ui.label("Most critical path by");
+                    changed |= ui.radio_value(&mut fp.by_total_float, true, "Total float").changed();
+                    changed |= ui.radio_value(&mut fp.by_total_float, false, "Free float").changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Number of paths");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut fp.max_paths).range(0..=10_000))
+                        .changed();
+                    ui.label(RichText::new("0 = all").weak());
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Ending with");
+                    let end = fp
+                        .end
+                        .and_then(|e| doc.schedule.activities.iter().find(|a| a.id == e));
+                    ui.label(match end {
+                        Some(a) => RichText::new(format!("{} {}", a.code, a.name)),
+                        None => RichText::new("the project's last activity").weak(),
+                    });
+                    if ui
+                        .add_enabled(selected.is_some(), egui::Button::new("Use selected"))
+                        .clicked()
+                    {
+                        fp.end = selected;
+                        changed = true;
+                    }
+                    if fp.end.is_some() && ui.button("Clear").clicked() {
+                        fp.end = None;
+                        changed = true;
+                    }
+                });
                 ui.add_space(6.0);
                 if ui.button("Defaults").clicked() {
                     *o = Default::default();

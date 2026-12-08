@@ -204,6 +204,12 @@ fn schedule_options_round_trip() {
     s.options.open_ended_critical = true;
     s.options.use_expected_finish = false;
     s.options.ss_lag_from_early_start = false;
+    s.options.float_paths = v6_core::FloatPaths {
+        enabled: true,
+        by_total_float: false,
+        max_paths: 4,
+        end: Some(s.activities[1].id),
+    };
     s.activities[1].expected_finish = Some(d("2026-01-09"));
     s.activities[2].suspend = Some(d("2026-01-12"));
     s.activities[2].resume = Some(d("2026-01-19"));
@@ -217,8 +223,30 @@ fn schedule_options_round_trip() {
     assert_eq!(back.activity(3).unwrap().resume, Some(d("2026-01-19")));
 
     s.options.critical = CriticalBy::LongestPath;
+    s.options.float_paths.max_paths = 0;
+    s.options.float_paths.end = None;
     let back = load_schedule(&XerFile::parse(&new_xer(&s, None).to_bytes()).unwrap()).unwrap();
     assert_eq!(back.options.critical, CriticalBy::LongestPath);
+    assert_eq!(back.options.float_paths, s.options.float_paths);
+
+    // Float paths are written to TASK when enabled.
+    let r = v6_cpm::schedule(&s).unwrap();
+    let mut x = new_xer(&s, None);
+    update_xer(&mut x, &s, &r);
+    let tt = x.table("TASK").unwrap();
+    let paths = v6_cpm::paths::float_paths(&s, &r);
+    assert!(!paths.is_empty());
+    for row in &tt.rows {
+        let id: u64 = tt.get(row, "task_id").unwrap().parse().unwrap();
+        let want = paths.get(&id).map(|p| (p.0.to_string(), p.1.to_string()));
+        let got = tt.get(row, "float_path").map(|p| {
+            (
+                p.to_string(),
+                tt.get(row, "float_path_order").unwrap().to_string(),
+            )
+        });
+        assert_eq!(got, want);
+    }
 }
 
 #[test]

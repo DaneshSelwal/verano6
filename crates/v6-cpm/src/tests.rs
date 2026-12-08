@@ -484,3 +484,36 @@ fn progress_override_frees_predecessors_of_started_work() {
     assert_eq!(r.activities[&2].finish, d("2026-01-16"));
     assert_eq!(r.activities[&1].total_float, Some(7));
 }
+
+#[test]
+fn multiple_float_paths() {
+    // A(5) → D(2) → E(1); B(3) → D; C(2) → E.
+    let mut s = project();
+    for (id, dur) in [(1, 5), (2, 3), (3, 2), (4, 2), (5, 1)] {
+        s.activities.push(act(id, dur));
+    }
+    s.relationships
+        .extend([fs(1, 4), fs(2, 4), fs(4, 5), fs(3, 5)]);
+    for by_total_float in [true, false] {
+        s.options.float_paths.by_total_float = by_total_float;
+        let r = schedule(&s).unwrap();
+        let p = paths::float_paths(&s, &r);
+        assert_eq!(paths::end_activity(&s, &r), Some(5));
+        assert_eq!(p[&1], (1, 1), "{by_total_float}");
+        assert_eq!(p[&4], (1, 2));
+        assert_eq!(p[&5], (1, 3));
+        assert_eq!(p[&2], (2, 1));
+        assert_eq!(p[&3], (3, 1));
+    }
+    // At most two paths.
+    s.options.float_paths.max_paths = 2;
+    let r = schedule(&s).unwrap();
+    let p = paths::float_paths(&s, &r);
+    assert!(!p.contains_key(&3));
+    // Paths to D: C and E don't lead there.
+    s.options.float_paths.max_paths = 0;
+    s.options.float_paths.end = Some(4);
+    let p = paths::float_paths(&s, &r);
+    assert_eq!(p.len(), 3);
+    assert_eq!((p[&1], p[&4], p[&2]), ((1, 1), (1, 2), (2, 1)));
+}

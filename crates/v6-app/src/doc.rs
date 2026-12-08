@@ -19,6 +19,8 @@ pub enum Grouping {
     Code(v6_core::CodeTypeId),
     /// One flat list.
     None,
+    /// By multiple float path, most critical first.
+    FloatPath,
 }
 
 /// How activities are ordered inside each group.
@@ -65,6 +67,8 @@ pub struct Layout {
 pub const CODE_BAND: WbsId = u64::MAX / 2;
 /// Band id for activities without a value of the grouping code.
 pub const NO_CODE: WbsId = u64::MAX - 1;
+/// Band ids for float paths (path number added).
+pub const PATH_BAND: WbsId = u64::MAX / 4;
 
 #[derive(Debug, Clone)]
 pub enum Row {
@@ -167,6 +171,9 @@ pub struct Doc {
     history: History,
     /// Dates frozen with Project → Set baseline, for variance.
     pub baseline: Option<Baseline>,
+    /// Multiple float paths of the current result, worked out when enabled
+    /// in the options or when grouping by them.
+    float_paths: Option<v6_cpm::paths::FloatPathMap>,
 }
 
 /// A frozen copy of each activity's start and finish, kept next to the
@@ -256,6 +263,7 @@ fn flat_rows(
     s: &Schedule,
     res: Option<&ScheduleResult>,
     group: Grouping,
+    paths: Option<&v6_cpm::paths::FloatPathMap>,
     keep: impl Fn(&v6_core::Activity) -> bool,
     order: impl Fn(&&v6_core::Activity, &&v6_core::Activity) -> std::cmp::Ordering,
     collapsed: &HashSet<WbsId>,
@@ -271,9 +279,30 @@ fn flat_rows(
         };
         (it().map(|r| r.start).min(), it().map(|r| r.finish).max())
     };
+    let mut groups: Vec<(WbsId, String, Vec<&v6_core::Activity>)> = Vec::new();
     match group {
+        Grouping::FloatPath => {
+            let empty = HashMap::new();
+            let paths = paths.unwrap_or(&empty);
+            let count = paths.values().map(|p| p.0).max().unwrap_or(0);
+            groups = (1..=count)
+                .map(|k| (PATH_BAND + k as u64, format!("Float path {k}"), Vec::new()))
+                .collect();
+            let mut none = Vec::new();
+            for a in acts {
+                match paths.get(&a.id) {
+                    Some(&(k, _)) => groups[k as usize - 1].2.push(a),
+                    None => none.push(a),
+                }
+            }
+            // Along each path, in path order.
+            for g in &mut groups {
+                g.2.sort_by_key(|a| paths.get(&a.id).map(|p| p.1));
+            }
+            groups.push((NO_CODE, "Not on a float path".into(), none));
+        }
         Grouping::Code(tid) => {
-            let mut groups: Vec<(WbsId, String, Vec<&v6_core::Activity>)> = s
+            groups = s
                 .code_values
                 .iter()
                 .filter(|v| v.code_type == tid)
@@ -289,25 +318,25 @@ fn flat_rows(
                 }
             }
             groups.push((NO_CODE, "(No value)".into(), none));
-            for (id, label, list) in groups {
-                if list.is_empty() {
-                    continue;
-                }
-                let (start, finish) = span(&list);
-                rows.push(Row::Wbs {
-                    id,
-                    depth: 0,
-                    label,
-                    start,
-                    finish,
-                    has_children: true,
-                });
-                if !collapsed.contains(&id) {
-                    rows.extend(list.iter().map(|a| Row::Activity { id: a.id, depth: 1 }));
-                }
-            }
         }
         _ => rows.extend(acts.iter().map(|a| Row::Activity { id: a.id, depth: 0 })),
+    }
+    for (id, label, list) in groups {
+        if list.is_empty() {
+            continue;
+        }
+        let (start, finish) = span(&list);
+        rows.push(Row::Wbs {
+            id,
+            depth: 0,
+            label,
+            start,
+            finish,
+            has_children: true,
+        });
+        if !collapsed.contains(&id) {
+            rows.extend(list.iter().map(|a| Row::Activity { id: a.id, depth: 1 }));
+        }
     }
     (rows, shown)
 }
@@ -338,6 +367,7 @@ impl Doc {
             generation: 0,
             projects_in_file: 0,
             history: History::default(),
+            float_paths: None,
             baseline: None,
         };
         d.baseline = d
@@ -415,8 +445,26 @@ impl Doc {
             .checked_sub_days(chrono::Days::new(7))
             .unwrap_or(first);
         self.generation += 1;
+        self.float_paths = None;
+        if self.schedule.options.float_paths.enabled {
+            self.ensure_float_paths();
+        }
         self.record();
         self.rebuild_rows(collapsed);
+    }
+
+    fn ensure_float_paths(&mut self) {
+        if self.float_paths.is_none() {
+            self.float_paths = Some(match &self.result {
+                Ok(r) => v6_cpm::paths::float_paths(&self.schedule, r),
+                Err(_) => Default::default(),
+            });
+        }
+    }
+
+    /// Float path and order of an activity, if paths are worked out.
+    pub fn float_path(&self, id: ActivityId) -> Option<(u32, u32)> {
+        self.float_paths.as_ref()?.get(&id).copied()
     }
 
     /// Note the schedule's state for undo, if it changed.
@@ -563,6 +611,9 @@ impl Doc {
     }
 
     pub fn rebuild_rows(&mut self, collapsed: &HashSet<WbsId>) {
+        if self.layout.group == Grouping::FloatPath {
+            self.ensure_float_paths();
+        }
         let s = &self.schedule;
         let res = self.result.as_ref().ok();
         let known: HashSet<WbsId> = s.wbs.iter().map(|w| w.id).collect();
@@ -626,7 +677,8 @@ impl Doc {
             o.then_with(|| a.code.cmp(&b.code))
         };
         if layout.group != Grouping::Wbs {
-            let (rows, shown) = flat_rows(s, res, layout.group, keep, order, collapsed);
+            let paths = self.float_paths.as_ref();
+            let (rows, shown) = flat_rows(s, res, layout.group, paths, keep, order, collapsed);
             self.shown = shown;
             self.finish_rows(rows);
             return;
@@ -886,6 +938,37 @@ pub fn days_text(d: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_by_float_path() {
+        let none = HashSet::new();
+        let mut d = Doc::new(crate::sample::sample_schedule(), None, None);
+        assert_eq!(d.float_path(d.schedule.activities[0].id), None);
+        d.layout.group = Grouping::FloatPath;
+        d.rebuild_rows(&none);
+        let Some(Row::Wbs { id, label, .. }) = d.rows.first() else {
+            panic!("no band")
+        };
+        assert_eq!((*id, label.as_str()), (PATH_BAND + 1, "Float path 1"));
+        // Path 1 is listed in path order and is critical.
+        let mut order = 0;
+        for r in &d.rows[1..] {
+            let Row::Activity { id, .. } = r else { break };
+            let (p, k) = d.float_path(*id).unwrap();
+            assert_eq!(p, 1);
+            assert!(k > order);
+            order = k;
+            assert!(d.result.as_ref().unwrap().activities[id].critical);
+        }
+        assert!(order > 1);
+        // Every activity is shown once.
+        let shown = d
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Activity { .. }))
+            .count();
+        assert_eq!(shown, d.schedule.activities.len());
+    }
 
     #[test]
     fn group_by_code_and_sort() {

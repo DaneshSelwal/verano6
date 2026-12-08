@@ -93,7 +93,8 @@ pub const TOPICS: &[Topic] = &[
     Topic {
         title: "Group, sort and filter",
         body: &[
-            "• Group by: WBS, any activity code (such as Responsibility), or no grouping. Click a band's arrow to collapse it.",
+            "• Group by: WBS, any activity code (such as Responsibility), float path, or no grouping. Click a band's arrow to collapse it.",
+            "• Float path groups the work leading to the project's last activity (or one you choose) into paths, most critical first, as P6's multiple float paths. Set the ranking, number of paths and end activity in Project → Schedule options….",
             "• Sort by: start, finish, total float, activity ID, name or duration. The arrow button switches ascending and descending.",
             "• Filter: critical, milestones, not started, in progress, completed, negative float or a 4-week look-ahead. Type in the search box to find an ID or name.",
             "Printing uses the same grouping, sort and filter.",

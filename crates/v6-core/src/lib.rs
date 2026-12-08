@@ -406,6 +406,33 @@ pub struct ScheduleOptions {
     /// sequence, count the lag from its remaining early start (less the lag
     /// already used up) instead of its actual start.
     pub ss_lag_from_early_start: bool,
+    /// Multiple float paths (P6's "calculate multiple float paths").
+    pub float_paths: FloatPaths,
+}
+
+/// Settings for multiple float paths.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloatPaths {
+    /// Calculate the paths when scheduling and save them to the XER.
+    pub enabled: bool,
+    /// Rank paths by total float; otherwise by free float (driving logic).
+    pub by_total_float: bool,
+    /// Most paths to number; 0 means no limit.
+    pub max_paths: u32,
+    /// The activity the paths lead to; the project's last activity if
+    /// `None`.
+    pub end: Option<ActivityId>,
+}
+
+impl Default for FloatPaths {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            by_total_float: true,
+            max_paths: 10,
+            end: None,
+        }
+    }
 }
 
 impl Default for ScheduleOptions {
@@ -418,6 +445,7 @@ impl Default for ScheduleOptions {
             lag_calendar: LagCalendar::default(),
             use_expected_finish: true,
             ss_lag_from_early_start: true,
+            float_paths: FloatPaths::default(),
         }
     }
 }

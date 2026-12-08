@@ -14,6 +14,7 @@
 pub mod check;
 pub mod compare;
 pub mod level;
+pub mod paths;
 mod slots;
 
 use chrono::NaiveDate;

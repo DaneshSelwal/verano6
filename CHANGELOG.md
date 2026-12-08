@@ -11,7 +11,8 @@
 - Print and Export PDF (A4, A3, Letter, Tabloid): title block, timescale, bars, baseline, legend, page numbers; also `--pdf` on the command line. Built-in PDF writer, no new dependencies.
 - Built-in help (F1) with 12 topics, a Help menu (website, report a problem, about), a friendlier start screen and toolbar tooltips.
 - P6 XML import (all projects in the file: calendars, WBS, activities, links, constraints, resources, codes). Saving writes a new XER; the XML is never overwritten.
-- Group by WBS, activity code or nothing; sort by start, finish, float, ID, name or duration.
+- Group by WBS, activity code, float path or nothing; sort by start, finish, float, ID, name or duration.
+- Multiple float paths (by total or free float, up to N paths, ending at any activity), read from and saved to the XER's schedule options and TASK float path fields.
 - Scheduling now works in half hours, as P6 works in hours. Part-day durations and lags keep P6's exact hours and show as decimals (1.5d); unlinked milestones sit at the start or end of the day as in P6; negative lags no longer lose a day to rounding. All 12 training projects now match P6, up from 9.
 
 ### Changed
