@@ -1162,13 +1162,12 @@ fn sync_structure(x: &mut XerFile, s: &Schedule) {
             }
             tt.rows.push(row);
             let i = tt.rows.len() - 1;
-            let hpd = s.calendar_for(a).hours_per_day;
             tt.set(i, "task_id", a.id.to_string());
             tt.set(i, "proj_id", proj.to_string());
             tt.set(i, "clndr_id", a.calendar.unwrap_or(cal_default).to_string());
             tt.set(i, "phys_complete_pct", "0".into());
             tt.set(i, "status_code", status_code(a.status).into());
-            tt.set(i, "remain_drtn_hr_cnt", hours(a.remaining_days as f64, hpd));
+            tt.set(i, "remain_drtn_hr_cnt", num_str(s.duration_hours(a).1));
             for (f, v) in [
                 ("rev_fdbk_flag", "N"),
                 ("lock_plan_flag", "N"),
@@ -1321,7 +1320,6 @@ fn write_task_fields(x: &mut XerFile, s: &Schedule) {
         let Some(a) = id(tt.get(&tt.rows[i], "task_id")).and_then(|t| by_id.get(&t)) else {
             continue;
         };
-        let hpd = s.calendar_for(a).hours_per_day;
         let set_if = |tt: &mut Table, f: &str, v: String| {
             if tt.get(&tt.rows[i], f) != Some(v.as_str()) {
                 tt.set(i, f, v);
@@ -1357,16 +1355,16 @@ fn write_task_fields(x: &mut XerFile, s: &Schedule) {
                 tt.set(i, d, c.map(constraint_date).unwrap_or_default());
             }
         }
-        let old = num(tt.get(&tt.rows[i], "target_drtn_hr_cnt")).map(|h| (h / hpd).round() as i64);
-        if old != Some(a.duration_days) {
-            tt.set(i, "target_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
+        // Values that still say the same keep P6's own text.
+        let (orig_h, rem_h) = s.duration_hours(a);
+        let differs = |old: Option<f64>, new: f64| old.is_none_or(|h| (h - new).abs() > 1e-6);
+        if differs(num(tt.get(&tt.rows[i], "target_drtn_hr_cnt")), orig_h) {
+            tt.set(i, "target_drtn_hr_cnt", num_str(orig_h));
         }
-        if a.status == Status::NotStarted {
-            let old =
-                num(tt.get(&tt.rows[i], "remain_drtn_hr_cnt")).map(|h| (h / hpd).round() as i64);
-            if old != Some(a.duration_days) {
-                tt.set(i, "remain_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
-            }
+        if a.status != Status::Completed
+            && differs(num(tt.get(&tt.rows[i], "remain_drtn_hr_cnt")), rem_h)
+        {
+            tt.set(i, "remain_drtn_hr_cnt", num_str(rem_h));
         }
     }
 }
@@ -1556,7 +1554,6 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
         ],
     );
     for a in &s.activities {
-        let hpd = s.calendar_for(a).hours_per_day;
         let c = |n: usize| a.constraints.get(n);
         let cdate = |n: usize| c(n).map(constraint_date).unwrap_or_default();
         task.rows.push(vec![
@@ -1568,8 +1565,8 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
             a.code.clone(),
             a.name.clone(),
             kind_code(a.kind).into(),
-            hours(a.duration_days as f64, hpd),
-            hours(a.remaining_days as f64, hpd),
+            num_str(s.duration_hours(a).0),
+            num_str(s.duration_hours(a).1),
             a.actual_start.map(fmt_start).unwrap_or_default(),
             a.actual_finish.map(fmt_finish).unwrap_or_default(),
             c(0).map(|c| constraint_code(c.kind).to_string())

@@ -110,7 +110,7 @@
   - Writes back only what changed: activities and relationships added, edited or deleted, schedule options and calculated dates.
   - Deleting an activity also deletes its dependent rows in TASKPRED, TASKRSRC, TASKACTV, TASKMEMO, TASKPROC, TASKDOC, TASKFIN, TASKNOTE, PROJCOST and UDFVALUE.
   - Values you didn't touch keep P6's exact text, so part-day durations survive a save.
-  - Part-day durations and lags are scheduled in hours and shown as decimals (1.5d), as in P6.
+  - Part-day durations and lags are scheduled in hours and shown as decimals (1.5d), as in P6. You can type part-day durations too; they are saved in hours.
 - **New XER files** can be created from schedules built in V6, such as the demo project.
 - **P6 XML import:** *File → Open…* also reads P6 XML exports (APIBusinessObjects): calendars, WBS, activities, relationships, constraints, resources, assignments and activity codes, for every project in the file. Saving writes a new XER beside the XML; the XML itself is never overwritten.
 - Drag and drop an `.xer` or `.xml` file onto the window to open it.

@@ -684,3 +684,39 @@ fn part_day_durations_are_scheduled_in_hours() {
     let r2 = v6_cpm::schedule(&s2).unwrap();
     assert_eq!(r2.activities[&11].start, d(3, 5));
 }
+
+#[test]
+fn typed_part_day_durations_are_saved_in_hours() {
+    let xer = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/v6-demo-office-fitout.xer"
+    ))
+    .unwrap();
+    let mut x = XerFile::parse(&xer).unwrap();
+    let mut s = load_schedule(&x).unwrap();
+    // Saving without edits keeps every duration's text.
+    let mut y = x.clone();
+    update_xer_structure(&mut y, &s);
+    assert_eq!(x.table("TASK").unwrap().rows, y.table("TASK").unwrap().rows);
+
+    let i = s
+        .activities
+        .iter()
+        .position(|a| a.status == v6_core::Status::NotStarted && a.duration_days > 2)
+        .unwrap();
+    let hpd = s.calendar_for(&s.activities[i]).hours_per_day;
+    let (whole, exact) = v6_core::split_days(1.5, hpd);
+    assert_eq!((whole, exact), (2, Some(1.5 * hpd)));
+    let id = s.activities[i].id;
+    s.activities[i].duration_days = whole;
+    s.activities[i].remaining_days = whole;
+    s.hours.durations.insert(id, (1.5 * hpd, 1.5 * hpd));
+    update_xer_structure(&mut x, &s);
+    let back = load_schedule(&XerFile::parse(&x.to_bytes()).unwrap()).unwrap();
+    let a = back.activity(id).unwrap();
+    assert_eq!(a.duration_days, 2);
+    assert_eq!(back.exact_duration_hours(a), Some((1.5 * hpd, 1.5 * hpd)));
+    // Back to whole days: the exact hours go.
+    let (whole, exact) = v6_core::split_days(3.0, hpd);
+    assert_eq!((whole, exact), (3, None));
+}

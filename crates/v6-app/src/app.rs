@@ -1263,7 +1263,15 @@ impl V6App {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(430.0);
+                        let hpd = doc
+                            .schedule
+                            .calendar_for(&doc.schedule.activities[idx])
+                            .hours_per_day;
+                        let exact = doc
+                            .schedule
+                            .exact_duration_hours(&doc.schedule.activities[idx]);
                         let a = &mut doc.schedule.activities[idx];
+                        let durations = &mut doc.schedule.hours.durations;
                         ui.heading(&a.code);
                         egui::Grid::new("act_fields")
                             .num_columns(2)
@@ -1335,28 +1343,52 @@ impl V6App {
                                 ui.label("Original duration");
                                 let enabled =
                                     !a.kind.is_milestone() && a.status == Status::NotStarted;
-                                let r = ui.add_enabled(
-                                    enabled,
-                                    egui::DragValue::new(&mut a.duration_days)
-                                        .range(0..=100_000)
-                                        .suffix(" d"),
-                                );
-                                if r.changed() {
-                                    a.remaining_days = a.duration_days;
+                                // Days, with part days kept as exact hours.
+                                let (mut orig, mut rem) = match exact {
+                                    Some((o, r)) => (o / hpd, r / hpd),
+                                    None => (a.duration_days as f64, a.remaining_days as f64),
+                                };
+                                fn days_value(v: &mut f64) -> egui::DragValue<'_> {
+                                    egui::DragValue::new(v)
+                                        .range(0.0..=100_000.0)
+                                        .speed(0.25)
+                                        .min_decimals(0)
+                                        .max_decimals(2)
+                                        .suffix(" d")
+                                }
+                                let r = ui
+                                    .add_enabled(enabled, days_value(&mut orig))
+                                    .on_hover_text("Part days such as 1.5 are scheduled in hours");
+                                let r_rem = if a.status == Status::InProgress {
+                                    ui.end_row();
+                                    ui.label("Remaining duration");
+                                    Some(ui.add(days_value(&mut rem)))
+                                } else {
+                                    None
+                                };
+                                let orig_changed = r.changed();
+                                if orig_changed || r_rem.is_some_and(|r| r.changed()) {
+                                    if orig_changed && a.status == Status::NotStarted {
+                                        rem = orig;
+                                    }
+                                    let (od, oh) = v6_core::split_days(orig, hpd);
+                                    let (rd, rh) = v6_core::split_days(rem, hpd);
+                                    a.duration_days = od;
+                                    a.remaining_days = rd;
+                                    if oh.is_some() || rh.is_some() {
+                                        durations.insert(
+                                            a.id,
+                                            (
+                                                oh.unwrap_or(od as f64 * hpd),
+                                                rh.unwrap_or(rd as f64 * hpd),
+                                            ),
+                                        );
+                                    } else {
+                                        durations.remove(&a.id);
+                                    }
                                     changed = true;
                                 }
                                 ui.end_row();
-                                if a.status == Status::InProgress {
-                                    ui.label("Remaining duration");
-                                    changed |= ui
-                                        .add(
-                                            egui::DragValue::new(&mut a.remaining_days)
-                                                .range(0..=100_000)
-                                                .suffix(" d"),
-                                        )
-                                        .changed();
-                                    ui.end_row();
-                                }
                                 for asg in doc
                                     .schedule
                                     .assignments

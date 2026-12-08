@@ -55,7 +55,7 @@ pub const TOPICS: &[Topic] = &[
         body: &[
             "• Add an activity with Insert or ⌘N / Ctrl+N. It goes in the selected activity's WBS and calendar, numbered the P6 way (same prefix, plus 10).",
             "• Delete with Delete or Backspace. You're asked to confirm; the activity's links and resource assignments go with it.",
-            "• In the details pane you can edit the ID, name, type, calendar, durations, constraints, resource units and activity codes.",
+            "• In the details pane you can edit the ID, name, type, calendar, durations, constraints, resource units and activity codes. Durations can be part days, such as 1.5 d; they are scheduled and saved in hours.",
             "• Assign predecessors and successors by typing an ID or name in the boxes on the right. Change a link's type and lag in place, or remove it with 🗑. A link that would create a loop is refused.",
             "• Links marked \"driving\" set the successor's date; the others show how much gap they have.",
         ],

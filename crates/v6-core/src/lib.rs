@@ -589,6 +589,16 @@ pub fn days_for_hours(hours: f64, hours_per_day: f64) -> i64 {
     (hours / hours_per_day.max(0.01)).round() as i64
 }
 
+/// A duration typed in days, possibly part days: the whole-day value and,
+/// for part days, the exact hours (to the half hour).
+pub fn split_days(days: f64, hours_per_day: f64) -> (i64, Option<f64>) {
+    let hpd = hours_per_day.max(0.01);
+    let hours = ((days.max(0.0) * hpd * 2.0).round() / 2.0).min(MAX_WORK_DAYS as f64 * hpd);
+    let whole = days_for_hours(hours, hpd);
+    let exact = ((hours - whole as f64 * hpd).abs() > 1e-6).then_some(hours);
+    (whole, exact)
+}
+
 impl Schedule {
     pub fn new(project: Project) -> Self {
         Self {
@@ -622,6 +632,15 @@ impl Schedule {
             && (a.status != Status::InProgress
                 || days_for_hours(rem, hpd).clamp(0, MAX_WORK_DAYS) == a.remaining_days))
             .then_some((orig, rem))
+    }
+
+    /// Original and remaining duration in hours: the exact part-day hours
+    /// when they apply, otherwise whole days of the activity's calendar.
+    pub fn duration_hours(&self, a: &Activity) -> (f64, f64) {
+        self.exact_duration_hours(a).unwrap_or_else(|| {
+            let hpd = self.calendar_for(a).hours_per_day;
+            (a.duration_days as f64 * hpd, a.remaining_days as f64 * hpd)
+        })
     }
 
     /// Exact lag hours of a relationship, if it still matches its whole-day lag.
@@ -691,5 +710,18 @@ impl Schedule {
 
     pub fn activity(&self, id: ActivityId) -> Option<&Activity> {
         self.activities.iter().find(|a| a.id == id)
+    }
+}
+
+#[cfg(test)]
+mod split_days_tests {
+    #[test]
+    fn split_days_rounds_to_half_hours() {
+        use super::split_days;
+        assert_eq!(split_days(2.0, 8.0), (2, None));
+        assert_eq!(split_days(1.5, 8.0), (2, Some(12.0)));
+        assert_eq!(split_days(0.25, 8.0), (0, Some(2.0)));
+        assert_eq!(split_days(1.01, 8.0), (1, None)); // 8.08 h → 8 h
+        assert_eq!(split_days(-3.0, 8.0), (0, None));
     }
 }
