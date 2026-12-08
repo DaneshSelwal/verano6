@@ -613,3 +613,44 @@ fn p6_xml_import() {
     assert!(crate::read_schedule_file(b"<APIBusinessObjects><Project>").is_err());
     assert!(crate::read_schedule_file(b"<?xml version='1.0'?><APIBusinessObjects/>").is_err());
 }
+
+#[test]
+fn part_day_durations_are_scheduled_in_hours() {
+    // A is 1.5 days (12 h) from Monday; B (1 day) follows it.
+    let xer = "ERMHDR\t20.12\n\
+%T\tCALENDAR\n%F\tclndr_id\tclndr_name\tday_hr_cnt\n%R\t1\tStd\t8\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\tclndr_id\n%R\t1\tP\t2026-03-02 08:00\t1\n\
+%T\tTASK\n%F\ttask_id\tproj_id\tclndr_id\ttask_code\ttask_name\ttarget_drtn_hr_cnt\tremain_drtn_hr_cnt\n\
+%R\t10\t1\t1\tA\tA\t12\t12\n%R\t11\t1\t1\tB\tB\t8\t8\n%R\t12\t1\t1\tC\tC\t40\t40\n\
+%T\tTASKPRED\n%F\ttask_pred_id\ttask_id\tpred_task_id\tproj_id\tpred_proj_id\tpred_type\tlag_hr_cnt\n\
+%R\t1\t11\t10\t1\t1\tPR_FS\t0\n%R\t2\t12\t10\t1\t1\tPR_SS\t4\n%E\n";
+    let s = load_schedule(&XerFile::parse(xer.as_bytes()).unwrap()).unwrap();
+    assert_eq!(
+        s.activity(10).unwrap().duration_days,
+        2,
+        "rounded for display"
+    );
+    assert!(s.exact_duration_hours(s.activity(10).unwrap()).is_some());
+    let r = v6_cpm::schedule(&s).unwrap();
+    let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+    let a = &r.activities[&10];
+    assert_eq!((a.start, a.finish), (d(3, 2), d(3, 3)));
+    // B starts Tuesday at noon, right after A, and ends Wednesday.
+    let b = &r.activities[&11];
+    assert_eq!((b.start, b.finish), (d(3, 3), d(3, 4)));
+    // C starts half a day after A (SS + 4 h): Monday noon, 5 days → next Monday.
+    let c = &r.activities[&12];
+    assert_eq!((c.start, c.finish), (d(3, 2), d(3, 9)));
+    // C ends Monday noon. B (ends Wednesday noon) can slip half of
+    // Wednesday, Thursday, Friday and half of Monday: 3 days.
+    assert_eq!(r.project_finish_date, d(3, 9));
+    assert_eq!(b.total_float_exact, Some(3.0));
+    assert_eq!(r.activities[&10].total_float_exact, Some(0.0));
+    // Editing A's duration in days drops the exact hours.
+    let mut s2 = s.clone();
+    s2.activities[0].duration_days = 3;
+    s2.activities[0].remaining_days = 3;
+    assert!(s2.exact_duration_hours(&s2.activities[0]).is_none());
+    let r2 = v6_cpm::schedule(&s2).unwrap();
+    assert_eq!(r2.activities[&11].start, d(3, 5));
+}

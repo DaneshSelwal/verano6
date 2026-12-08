@@ -637,6 +637,7 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
     }
 
     // Activities.
+    let mut exact_durations = Vec::new();
     for r in &tt.rows {
         if id(tt.get(r, "proj_id")) != Some(proj_id) {
             continue;
@@ -651,6 +652,14 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
         let days = |field: &str| {
             num(tt.get(r, field)).map(|v| ((v / h).round() as i64).clamp(0, MAX_WORK_DAYS))
         };
+        // Part-day durations are kept in hours too.
+        let part_day = |v: f64| (v / h - (v / h).round()).abs() > 1e-6;
+        let orig_h = num(tt.get(r, "target_drtn_hr_cnt")).filter(|v| *v >= 0.0);
+        let rem_h = num(tt.get(r, "remain_drtn_hr_cnt")).filter(|v| *v >= 0.0);
+        if orig_h.is_some_and(part_day) || rem_h.is_some_and(part_day) {
+            let o = orig_h.unwrap_or(0.0);
+            exact_durations.push((tid, (o, rem_h.unwrap_or(o))));
+        }
         let mut a = Activity::new(
             tid,
             tt.get(r, "task_code").unwrap_or(""),
@@ -697,6 +706,7 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
         }
         s.activities.push(a);
     }
+    s.hours.durations.extend(exact_durations);
 
     // Relationships.
     if let Some(rt) = x.table("TASKPRED") {
@@ -724,9 +734,13 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
                 .flatten()
                 .and_then(|c| hpd.get(&c).copied())
                 .unwrap_or(default_hpd);
-            let lag_days = num(rt.get(r, "lag_hr_cnt"))
+            let lag_h = num(rt.get(r, "lag_hr_cnt"));
+            let lag_days = lag_h
                 .map(|v| ((v / h).round() as i64).clamp(-MAX_WORK_DAYS, MAX_WORK_DAYS))
                 .unwrap_or(0);
+            if let Some(v) = lag_h.filter(|v| (v / h - (v / h).round()).abs() > 1e-6) {
+                s.hours.lags.insert((pred, succ, kind), v);
+            }
             s.relationships.push(Relationship {
                 predecessor: pred,
                 successor: succ,

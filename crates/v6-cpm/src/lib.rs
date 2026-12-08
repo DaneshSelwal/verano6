@@ -14,6 +14,7 @@
 pub mod check;
 pub mod compare;
 pub mod level;
+mod slots;
 
 use chrono::NaiveDate;
 use std::cmp::Reverse;
@@ -39,6 +40,9 @@ pub struct ActivityResult {
     /// Working days. `None` for completed activities.
     pub total_float: Option<i64>,
     pub free_float: Option<i64>,
+    /// Total float in working days including parts of a day (equal to
+    /// `total_float` for whole-day schedules).
+    pub total_float_exact: Option<f64>,
     pub critical: bool,
 }
 
@@ -114,7 +118,14 @@ fn snap_finish_forward(cal: &Calendar, t: NaiveDate) -> NaiveDate {
     t
 }
 
+/// Schedule `s` with the critical path method. Part-day durations and lags
+/// (kept from P6's hours) are scheduled in half hours.
 pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
+    if slots::needed(s) {
+        let (v, ctx) = slots::to_slots(s);
+        let r = run(&v, None, &mut |_, _, _, start, _| start)?;
+        return Ok(slots::from_slots(s, r, &ctx));
+    }
     run(s, None, &mut |_, _, _, start, _| start)
 }
 
@@ -243,6 +254,12 @@ pub(crate) fn run(
         work_week: [true; 7],
         hours_per_day: 24.0,
         exceptions: Default::default(),
+        // In slot mode the 24-hour calendar works every slot of every day.
+        slots: project_cal.slots.map(|sl| v6_core::calendar::Slots {
+            from: 0,
+            to: sl.per_day,
+            ..sl
+        }),
     };
     let lag_cal = |p: usize, q: usize| -> &Calendar {
         match opts.lag_calendar {
@@ -832,6 +849,7 @@ pub(crate) fn run(
                 late_finish_date,
                 total_float,
                 free_float,
+                total_float_exact: total_float.map(|f| f as f64),
                 critical: critical[i],
             },
         );

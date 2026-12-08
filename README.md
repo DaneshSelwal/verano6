@@ -107,6 +107,7 @@
   - Writes back only what changed: activities and relationships added, edited or deleted, schedule options and calculated dates.
   - Deleting an activity also deletes its dependent rows in TASKPRED, TASKRSRC, TASKACTV, TASKMEMO, TASKPROC, TASKDOC, TASKFIN, TASKNOTE, PROJCOST and UDFVALUE.
   - Values you didn't touch keep P6's exact text, so part-day durations survive a save.
+  - Part-day durations and lags are scheduled in hours and shown as decimals (1.5d), as in P6.
 - **New XER files** can be created from schedules built in V6, such as the demo project.
 - **P6 XML import:** *File → Open…* also reads P6 XML exports (APIBusinessObjects): calendars, WBS, activities, relationships, constraints, resources, assignments and activity codes, for every project in the file. Saving writes a new XER beside the XML; the XML itself is never overwritten.
 - Drag and drop an `.xer` or `.xml` file onto the window to open it.
@@ -189,7 +190,7 @@ Every XER exported from P6 contains P6's own calculated dates, which makes it a 
 cargo run -p v6-xer --example compare_xer -- file.xer [mismatches-to-show] [--level]
 ```
 
-On the public 12-project training export from Packt's P6 courses (MIT licence, not included in this repository), V6 matches P6's early dates, late dates and total float on **9 of the 12 projects**. That file covers logic, constraints, two calendars, progress updates under both progress rules, and a levelled schedule. The three differences come from known limits listed below. Two are part-day durations; one is an unlinked milestone at a day boundary.
+On the public 12-project training export from Packt's P6 courses (MIT licence, not included in this repository), V6 matches P6's early dates, late dates and total float on **11 of the 12 projects**, including the two with part-day durations and lags. That file covers logic, constraints, two calendars, progress updates under both progress rules, and a levelled schedule. The one difference is an unlinked milestone at a day boundary (see known limits below).
 
 The same run also checks that saving a P6 file without edits keeps every activity and relationship.
 
@@ -232,7 +233,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 
 ## Known limits and roadmap
 
-- **Time units:** scheduling works in whole working days, while P6 works in hours. Part-day durations (such as 1.5 days) round up in calculations, but are saved unchanged.
+- **Time units:** part-day durations and lags from P6 (such as 12 hours) are scheduled in half-hour steps, with working hours assumed to start at 08:00. Durations you type are in whole days, and dates are shown without times.
 - **Unlinked milestones:** a milestone with no relationships sits at the day boundary, so it can differ from P6 by a day.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
 - **Float paths and links:** multiple float paths and external (cross-project) links are not supported.

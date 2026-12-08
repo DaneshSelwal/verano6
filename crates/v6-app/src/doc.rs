@@ -475,6 +475,33 @@ impl Doc {
         }
     }
 
+    /// The duration shown in tables: remaining for work in progress,
+    /// otherwise original; part-day durations as decimals ("1.5d").
+    pub fn duration_text(&self, a: &Activity) -> String {
+        let in_progress = a.status == Status::InProgress;
+        if let Some((o, r)) = self.schedule.exact_duration_hours(a) {
+            let hpd = self.schedule.calendar_for(a).hours_per_day;
+            if hpd > 0.0 {
+                return format!("{}d", days_text(if in_progress { r } else { o } / hpd));
+            }
+        }
+        format!(
+            "{}d",
+            if in_progress {
+                a.remaining_days
+            } else {
+                a.duration_days
+            }
+        )
+    }
+
+    /// Total float as shown in tables, with fractions for part-day float.
+    pub fn float_text(&self, id: ActivityId) -> Option<(String, bool)> {
+        let r = self.result.as_ref().ok()?.activities.get(&id)?;
+        let f = r.total_float_exact?;
+        Some((days_text(f), f < -1e-9))
+    }
+
     /// Finish variance in calendar days (positive = ahead of baseline).
     pub fn finish_variance(&self, id: ActivityId) -> Option<i64> {
         let (_, bf) = *self.baseline.as_ref()?.dates.get(&id)?;
@@ -849,6 +876,13 @@ impl Doc {
     }
 }
 
+/// Days with up to two decimals, without trailing zeros: 3, 1.5, 0.25.
+pub fn days_text(d: f64) -> String {
+    let t = format!("{:.2}", d);
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".into() } else { t.into() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,5 +1078,14 @@ mod tests {
         // No temporary file is left behind.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn days_text_trims_zeros() {
+        assert_eq!(super::days_text(3.0), "3");
+        assert_eq!(super::days_text(1.5), "1.5");
+        assert_eq!(super::days_text(0.25), "0.25");
+        assert_eq!(super::days_text(-0.001), "0");
+        assert_eq!(super::days_text(-2.5), "-2.5");
     }
 }

@@ -531,6 +531,30 @@ pub struct Schedule {
     pub level: LevelSettings,
     pub code_types: Vec<CodeType>,
     pub code_values: Vec<CodeValue>,
+    /// Part-day durations and lags, in hours, as read from P6.
+    pub hours: ExactHours,
+}
+
+/// Durations and lags that aren't whole days, kept in hours so they can be
+/// scheduled exactly. An entry only applies while the whole-day value it
+/// rounds to is unchanged; editing the activity or link in days replaces it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExactHours {
+    /// Activity → (original, remaining) hours.
+    pub durations: std::collections::HashMap<ActivityId, (f64, f64)>,
+    /// (predecessor, successor, type) → lag hours.
+    pub lags: std::collections::HashMap<(ActivityId, ActivityId, RelType), f64>,
+}
+
+impl ExactHours {
+    pub fn is_empty(&self) -> bool {
+        self.durations.is_empty() && self.lags.is_empty()
+    }
+}
+
+/// Whole working days for `hours` on a calendar with `hours_per_day`.
+pub fn days_for_hours(hours: f64, hours_per_day: f64) -> i64 {
+    (hours / hours_per_day.max(0.01)).round() as i64
 }
 
 impl Schedule {
@@ -547,6 +571,7 @@ impl Schedule {
             level: LevelSettings::default(),
             code_types: Vec::new(),
             code_values: Vec::new(),
+            hours: ExactHours::default(),
         }
     }
 
@@ -556,6 +581,28 @@ impl Schedule {
 
     /// The calendar an activity is scheduled on, falling back to the project
     /// default, then the first calendar, then a standard Mon–Fri calendar.
+    /// Exact (original, remaining) hours of an activity, if it has part-day
+    /// durations that still match its whole-day durations.
+    pub fn exact_duration_hours(&self, a: &Activity) -> Option<(f64, f64)> {
+        let &(orig, rem) = self.hours.durations.get(&a.id)?;
+        let hpd = self.calendar_for(a).hours_per_day;
+        (days_for_hours(orig, hpd).clamp(0, MAX_WORK_DAYS) == a.duration_days
+            && (a.status != Status::InProgress
+                || days_for_hours(rem, hpd).clamp(0, MAX_WORK_DAYS) == a.remaining_days))
+            .then_some((orig, rem))
+    }
+
+    /// Exact lag hours of a relationship, if it still matches its whole-day lag.
+    pub fn exact_lag_hours(&self, r: &Relationship) -> Option<f64> {
+        let &h = self.hours.lags.get(&(r.predecessor, r.successor, r.kind))?;
+        let hpd = self
+            .activity(r.successor)
+            .map_or(self.default_calendar().hours_per_day, |a| {
+                self.calendar_for(a).hours_per_day
+            });
+        (days_for_hours(h, hpd).clamp(-MAX_WORK_DAYS, MAX_WORK_DAYS) == r.lag_days).then_some(h)
+    }
+
     pub fn calendar_for(&self, activity: &Activity) -> &Calendar {
         static STANDARD: std::sync::OnceLock<Calendar> = std::sync::OnceLock::new();
         let find =

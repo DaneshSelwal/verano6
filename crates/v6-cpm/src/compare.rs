@@ -89,14 +89,18 @@ pub fn compare(s: &Schedule, r: &ScheduleResult) -> Comparison {
             res.late_finish_date,
             reference.late_finish,
         );
-        if let (Some(tf), Some(rtf)) = (res.total_float, reference.total_float_days) {
+        if let (Some(tf), Some(rtf)) = (res.total_float_exact, reference.total_float_days) {
             found += 1;
-            if (tf as f64 - rtf).abs() > 0.05 {
+            if (tf - rtf).abs() > 0.05 {
                 ok = false;
                 out.mismatches.push(Mismatch {
                     activity: a.id,
                     field: Field::TotalFloat,
-                    v6: tf.to_string(),
+                    v6: if tf.fract() == 0.0 {
+                        format!("{tf}")
+                    } else {
+                        format!("{tf:.2}")
+                    },
                     reference: format!("{rtf:.1}"),
                 });
             }

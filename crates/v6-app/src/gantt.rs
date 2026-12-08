@@ -477,15 +477,10 @@ pub fn show(
                         &font,
                         pal.text,
                     );
-                    let dur = if a.status == Status::InProgress {
-                        a.remaining_days
-                    } else {
-                        a.duration_days
-                    };
                     cell(
                         &painter,
                         c[2],
-                        &format!("{dur}d"),
+                        &doc.duration_text(a),
                         Align2::RIGHT_CENTER,
                         &font,
                         pal.text,
@@ -501,16 +496,9 @@ pub fn show(
                             };
                         cell(&painter, c[3], &s_txt, Align2::LEFT_CENTER, &font, pal.text);
                         cell(&painter, c[4], &f_txt, Align2::LEFT_CENTER, &font, pal.text);
-                        if let Some(tf) = r.total_float {
-                            let color = if tf < 0 { pal.critical } else { pal.text };
-                            cell(
-                                &painter,
-                                c[5],
-                                &tf.to_string(),
-                                Align2::RIGHT_CENTER,
-                                &font,
-                                color,
-                            );
+                        if let Some((tf, negative)) = doc.float_text(a.id) {
+                            let color = if negative { pal.critical } else { pal.text };
+                            cell(&painter, c[5], &tf, Align2::RIGHT_CENTER, &font, color);
                         }
 
                         if let Some(v) = doc.finish_variance(a.id) {

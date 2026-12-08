@@ -12,6 +12,7 @@
 - Built-in help (F1) with 12 topics, a Help menu (website, report a problem, about), a friendlier start screen and toolbar tooltips.
 - P6 XML import (all projects in the file: calendars, WBS, activities, links, constraints, resources, codes). Saving writes a new XER; the XML is never overwritten.
 - Group by WBS, activity code or nothing; sort by start, finish, float, ID, name or duration.
+- Part-day durations and lags (P6 hours) are scheduled in half-hour steps and shown as decimals (1.5d). Whole-day schedules are unchanged. 11 of the 12 training projects now match P6, up from 9.
 
 ## [0.1.0] - 2026-12-04
 

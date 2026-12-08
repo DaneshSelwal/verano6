@@ -237,35 +237,27 @@ pub fn gantt_pdf(doc: &Doc, paper: Paper, printed: NaiveDate) -> Pdf {
                     let r = res.and_then(|r| r.activities.get(id));
                     let mut x = MARGIN;
                     let indent = 4.0 + *depth as f32 * 8.0;
-                    let dur = if a.status == Status::InProgress {
-                        a.remaining_days
-                    } else {
-                        a.duration_days
-                    };
                     let started = a.status != Status::NotStarted;
                     let done = a.status == Status::Completed;
                     let cells = [
                         a.code.clone(),
                         a.name.clone(),
-                        format!("{dur}d"),
+                        doc.duration_text(a),
                         r.map(|r| d(r.start) + if started { " A" } else { "" })
                             .unwrap_or_default(),
                         r.map(|r| d(r.finish) + if done { " A" } else { "" })
                             .unwrap_or_default(),
-                        r.and_then(|r| r.total_float)
-                            .map(|f| f.to_string())
-                            .unwrap_or_default(),
+                        doc.float_text(a.id).map(|f| f.0).unwrap_or_default(),
                     ];
                     for (k, text) in cells.iter().enumerate() {
                         let (_, cw, right) = COLS[k];
                         let pad = if k == 0 { indent } else { 4.0 };
                         let t = fit(text, FONT, false, cw - pad - 4.0);
-                        let color =
-                            if k == 5 && r.and_then(|r| r.total_float).is_some_and(|f| f < 0) {
-                                CRIT
-                            } else {
-                                INK
-                            };
+                        let color = if k == 5 && doc.float_text(a.id).is_some_and(|f| f.1) {
+                            CRIT
+                        } else {
+                            INK
+                        };
                         if right {
                             p.text_right(x + cw - 4.0, base, FONT, false, color, &t);
                         } else {
