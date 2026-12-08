@@ -3,6 +3,7 @@
 mod app;
 mod doc;
 mod gantt;
+mod help;
 mod pdf;
 mod report;
 mod sample;

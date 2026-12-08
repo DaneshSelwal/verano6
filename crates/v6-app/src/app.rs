@@ -22,6 +22,7 @@ const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const PRINT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::P);
 const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Delete);
 
@@ -52,6 +53,10 @@ pub struct V6App {
     show_options: bool,
     show_calendars: bool,
     paper: crate::report::Paper,
+    /// Help window: open, and the topic shown.
+    show_help: bool,
+    help_topic: usize,
+    show_about: bool,
     /// Calendar shown in the Calendars window, and the date being typed.
     cal_sel: Option<v6_core::CalendarId>,
     cal_date: String,
@@ -113,6 +118,9 @@ impl V6App {
             show_options: false,
             show_calendars: false,
             paper: Default::default(),
+            show_help: false,
+            help_topic: 0,
+            show_about: false,
             cal_sel: None,
             cal_date: String::new(),
             show_level: false,
@@ -166,6 +174,8 @@ impl V6App {
         match launch.window.as_deref() {
             Some("options") => app.show_options = true,
             Some("calendars") => app.show_calendars = true,
+            Some("help") => app.show_help = true,
+            Some("about") => app.show_about = true,
             Some("level") => app.show_level = true,
             Some("checks") => app.show_checks = true,
             _ => {}
@@ -911,6 +921,44 @@ impl V6App {
                     self.show_compare = true;
                 }
             });
+            ui.menu_button("Help", |ui| {
+                if ui
+                    .add(egui::Button::new("Verano 6 Help").shortcut_text("F1"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.show_help = true;
+                }
+                if ui.button("Getting started").clicked() {
+                    ui.close();
+                    self.help_topic = 0;
+                    self.show_help = true;
+                }
+                if ui.button("Keyboard shortcuts").clicked() {
+                    ui.close();
+                    self.help_topic = crate::help::TOPICS
+                        .iter()
+                        .position(|t| t.title == "Keyboard shortcuts")
+                        .unwrap_or(0);
+                    self.show_help = true;
+                }
+                ui.separator();
+                if ui.button("Website").clicked() {
+                    ui.close();
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(crate::help::WEBSITE));
+                }
+                if ui.button("Report a problem…").clicked() {
+                    ui.close();
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(crate::help::ISSUES));
+                }
+                ui.separator();
+                if ui.button("About Verano 6").clicked() {
+                    ui.close();
+                    self.show_about = true;
+                }
+            });
         });
     }
 
@@ -993,11 +1041,16 @@ impl V6App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("📂 Open").clicked() {
+            if ui
+                .button("📂 Open")
+                .on_hover_text("Open a P6 XER file (⌘O / Ctrl+O)")
+                .clicked()
+            {
                 self.open_dialog();
             }
             if ui
                 .add_enabled(self.doc.is_some(), egui::Button::new("💾 Save"))
+                .on_hover_text("Save changes into the XER file (⌘S / Ctrl+S)")
                 .clicked()
             {
                 self.save(false);
@@ -1038,18 +1091,21 @@ impl V6App {
             ui.separator();
             if ui
                 .add_enabled(self.doc.is_some(), egui::Button::new("▶ Schedule (F9)"))
+                .on_hover_text("Calculate dates, float and the critical path")
                 .clicked()
             {
                 self.recalc();
             }
             if ui
                 .add_enabled(self.doc.is_some(), egui::Button::new("⚖ Compare with P6"))
+                .on_hover_text("Compare V6's dates with the ones P6 stored in the file")
                 .clicked()
             {
                 self.show_compare = true;
             }
             if ui
                 .add_enabled(self.doc.is_some(), egui::Button::new("✔ Checks"))
+                .on_hover_text("Run schedule health checks")
                 .clicked()
             {
                 self.show_checks = true;
@@ -2144,6 +2200,89 @@ impl V6App {
         }
     }
 
+    /// Help → Verano 6 Help: topics on the left, the chosen one on the right.
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if !self.show_help {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Verano 6 Help")
+            .open(&mut open)
+            .default_size([760.0, 520.0])
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(190.0);
+                        for (i, t) in crate::help::TOPICS.iter().enumerate() {
+                            if ui.selectable_label(self.help_topic == i, t.title).clicked() {
+                                self.help_topic = i;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    let t =
+                        &crate::help::TOPICS[self.help_topic.min(crate::help::TOPICS.len() - 1)];
+                    egui::ScrollArea::vertical()
+                        .id_salt(("help", self.help_topic))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(520.0);
+                                ui.heading(t.title);
+                                ui.add_space(6.0);
+                                for para in t.body {
+                                    if let Some(h) = para.strip_prefix("## ") {
+                                        ui.add_space(6.0);
+                                        ui.strong(h);
+                                    } else if let Some(item) = para.strip_prefix("• ") {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("•");
+                                            ui.label(item);
+                                        });
+                                    } else {
+                                        ui.label(*para);
+                                    }
+                                    ui.add_space(3.0);
+                                }
+                            });
+                        });
+                });
+            });
+        self.show_help = open;
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("About Verano 6")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("Verano 6").size(26.0).strong());
+                    ui.label(format!("Version {}", crate::help::VERSION));
+                    ui.add_space(6.0);
+                    ui.label("Planning and CPM scheduling for Primavera P6 XER files.");
+                    ui.label("© 2026 Danesh Selwal · MIT License");
+                    ui.add_space(6.0);
+                    ui.hyperlink_to("Website", crate::help::WEBSITE);
+                    ui.hyperlink_to("Source code and releases", "https://github.com/DaneshSelwal/verano6");
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Not affiliated with Oracle. Oracle, Primavera and P6 are\ntrademarks of Oracle and/or its affiliates.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                });
+            });
+        self.show_about = open;
+    }
+
     fn welcome(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.25);
@@ -2169,6 +2308,29 @@ impl V6App {
             {
                 self.open_sample();
             }
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Getting started").size(16.0))
+                        .min_size([220.0, 36.0].into()),
+                )
+                .clicked()
+            {
+                self.help_topic = 0;
+                self.show_help = true;
+            }
+            ui.add_space(20.0);
+            ui.label(
+                RichText::new(
+                    "Tip: drop an .xer file anywhere on this window to open it. Press F1 for help.",
+                )
+                .weak(),
+            );
+            ui.label(
+                RichText::new(format!("Version {}", crate::help::VERSION))
+                    .small()
+                    .weak(),
+            );
             if let Some((m, true)) = &self.message {
                 ui.add_space(16.0);
                 ui.colored_label(ui.visuals().error_fg_color, m);
@@ -2199,6 +2361,9 @@ impl eframe::App for V6App {
                     .filter(|p| !p.as_os_str().is_empty()),
             )
         });
+        if ctx.input_mut(|i| i.consume_shortcut(&HELP)) {
+            self.show_help = !self.show_help;
+        }
         if open {
             self.open_dialog();
         }
@@ -2337,6 +2502,8 @@ impl eframe::App for V6App {
         self.checks_window(&ctx);
         self.options_window(&ctx);
         self.calendars_window(&ctx);
+        self.help_window(&ctx);
+        self.about_window(&ctx);
         self.level_window(&ctx);
         self.pick_window(&ctx);
         self.confirm_window(&ctx);

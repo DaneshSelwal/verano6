@@ -92,6 +92,7 @@
 - **Activity codes:** read from P6 (ACTVTYPE, ACTVCODE, TASKACTV), shown and edited in the activity details, and saved back.
 - **Group & sort:** group the table by WBS, by any activity code, or not at all; sort by start, finish, total float, ID, name or duration, ascending or descending.
 - **Print and PDF:** *File → Print…* (⌘P / Ctrl+P) opens the Gantt chart as a PDF ready to print; *File → Export PDF…* saves it. It prints exactly what the table shows (grouping, sort, filter, collapsed bands) on A4, A3, Letter or Tabloid, with a title block, timescale, baseline bars, legend and page numbers. From the command line: `v6 file.xer --pdf out.pdf [--paper a4] [--group Responsibility]`.
+- **Built-in help:** *Help → Verano 6 Help* (F1) covers every feature in short topics, from getting started to troubleshooting. Toolbar buttons explain themselves on hover, and *Help → Report a problem* opens GitHub issues.
 - **Filter bar:**
   - All Activities, Critical, Milestones, Not Started, In Progress, Completed, Negative Float and 4-Week Look-ahead.
   - Search by ID or name.
@@ -167,6 +168,7 @@ cargo run --release -p v6-app
 | Undo | Ctrl+Z | ⌘Z |
 | Redo | Ctrl+Y or Ctrl+Shift+Z | ⇧⌘Z |
 | Print | Ctrl+P | ⌘P |
+| Help | F1 | F1 |
 | Zoom timeline | Ctrl + scroll | ⌘ + scroll |
 
 ### Command line
@@ -238,7 +240,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 - **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
 - **File formats:** P6 XML is not read; only XER. New XER files created in V6 haven't yet been tested importing into P6.
 
-**Next up:** in-app help, P6 XML import, and signed release builds.
+**Next up:** P6 XML import, and signed release builds.
 
 ## Clean-room statement
 
