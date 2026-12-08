@@ -18,6 +18,10 @@ const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S)
 const RECALC: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F9);
 const ADD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Insert);
 const ADD_MAC: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Delete);
 
 /// An XER with several projects, waiting for the user to pick one.
@@ -32,6 +36,7 @@ pub struct V6App {
     doc: Option<Doc>,
     view: GanttView,
     selected: Option<ActivityId>,
+    undo_selected: Option<ActivityId>,
     collapsed: HashSet<WbsId>,
     show_compare: bool,
     show_checks: bool,
@@ -76,6 +81,8 @@ pub struct Launch {
     pub project: Option<String>,
     /// Quick filter to apply at start (its label, e.g. "Critical").
     pub filter: Option<String>,
+    /// Set a baseline before anything else (in memory only).
+    pub baseline: bool,
 }
 
 impl V6App {
@@ -84,6 +91,7 @@ impl V6App {
             doc: None,
             view: GanttView::default(),
             selected: None,
+            undo_selected: None,
             collapsed: HashSet::new(),
             show_compare: false,
             show_checks: false,
@@ -114,6 +122,11 @@ impl V6App {
                 .iter()
                 .find(|a| a.code == code)
                 .map(|a| a.id);
+        }
+        if launch.baseline
+            && let Some(doc) = app.doc.as_mut()
+        {
+            doc.set_baseline("launch".into());
         }
         if launch.level {
             app.level(true);
@@ -448,9 +461,52 @@ impl V6App {
             Ok(()) => {
                 doc.path = Some(path.clone());
                 doc.dirty = false;
+                if let Err(e) = doc.save_baseline() {
+                    self.error(format!("Saved, but could not store the baseline: {e}"));
+                    return;
+                }
                 self.info(format!("Saved {}", path.display()));
             }
             Err(e) => self.error(format!("Could not save {}: {e}", path.display())),
+        }
+    }
+
+    /// Set (`on`) or clear the baseline and store it next to the file.
+    fn set_baseline(&mut self, on: bool) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        if on {
+            let label = chrono::Local::now().format("%d-%b-%Y %H:%M").to_string();
+            if !doc.set_baseline(label) {
+                self.error("Schedule the project (F9) before setting a baseline.");
+                return;
+            }
+        } else {
+            doc.baseline = None;
+        }
+        let saved = doc.save_baseline();
+        let n = doc.baseline.as_ref().map_or(0, |b| b.dates.len());
+        match saved {
+            Err(e) => self.error(format!("Could not store the baseline: {e}")),
+            Ok(()) if on => self.info(format!(
+                "Baseline set for {n} activities. The BL Var column shows finish variance in days."
+            )),
+            Ok(()) => self.info("Baseline cleared."),
+        }
+    }
+
+    /// Undo (`redo == false`) or redo the last edit.
+    fn undo(&mut self, redo: bool) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let done = if redo {
+            doc.redo(&self.collapsed)
+        } else {
+            doc.undo(&self.collapsed)
+        };
+        if done {
+            if self.selected.is_some_and(|id| doc.activity(id).is_none()) {
+                self.selected = None;
+            }
+            self.info(if redo { "Redone." } else { "Undone." });
         }
     }
 
@@ -556,6 +612,31 @@ impl V6App {
                 }
             });
             ui.menu_button("Edit", |ui| {
+                let (can_undo, can_redo) = self
+                    .doc
+                    .as_ref()
+                    .map_or((false, false), |d| (d.can_undo(), d.can_redo()));
+                if ui
+                    .add_enabled(
+                        can_undo,
+                        egui::Button::new("Undo").shortcut_text(ui.ctx().format_shortcut(&UNDO)),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.undo(false);
+                }
+                if ui
+                    .add_enabled(
+                        can_redo,
+                        egui::Button::new("Redo").shortcut_text(ui.ctx().format_shortcut(&REDO)),
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.undo(true);
+                }
+                ui.separator();
                 if ui
                     .add_enabled(
                         has,
@@ -596,6 +677,7 @@ impl V6App {
                 ui.separator();
                 ui.checkbox(&mut self.view.show_links, "Relationship lines");
                 ui.checkbox(&mut self.view.show_float, "Total float bars");
+                ui.checkbox(&mut self.view.show_baseline, "Baseline bars");
                 ui.separator();
                 ui.menu_button("Filter", |ui| {
                     if let Some(d) = self.doc.as_mut() {
@@ -649,6 +731,23 @@ impl V6App {
                 egui::widgets::global_theme_preference_buttons(ui);
             });
             ui.menu_button("Project", |ui| {
+                if ui
+                    .add_enabled(has, egui::Button::new("Set baseline"))
+                    .on_hover_text("Freeze today's dates to measure later changes against")
+                    .clicked()
+                {
+                    ui.close();
+                    self.set_baseline(true);
+                }
+                let has_bl = self.doc.as_ref().is_some_and(|d| d.baseline.is_some());
+                if ui
+                    .add_enabled(has_bl, egui::Button::new("Clear baseline"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.set_baseline(false);
+                }
+                ui.separator();
                 if ui
                     .add_enabled(has, egui::Button::new("Schedule options…"))
                     .clicked()
@@ -766,6 +865,24 @@ impl V6App {
                 self.save(false);
             }
             ui.separator();
+            let (can_undo, can_redo) = self
+                .doc
+                .as_ref()
+                .map_or((false, false), |d| (d.can_undo(), d.can_redo()));
+            if ui
+                .add_enabled(can_undo, egui::Button::new("↶ Undo"))
+                .on_hover_text("Undo the last edit")
+                .clicked()
+            {
+                self.undo(false);
+            }
+            if ui
+                .add_enabled(can_redo, egui::Button::new("↷ Redo"))
+                .on_hover_text("Redo")
+                .clicked()
+            {
+                self.undo(true);
+            }
             if ui
                 .add_enabled(self.doc.is_some(), egui::Button::new("➕ Add"))
                 .on_hover_text("Add an activity (Insert)")
@@ -925,6 +1042,7 @@ impl V6App {
         let mut jump = None;
         let mut remove = None;
         let mut add = None;
+        let data_date = doc.schedule.project.data_date;
         let res = doc
             .result
             .as_ref()
@@ -937,7 +1055,7 @@ impl V6App {
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(380.0);
+                        ui.set_width(430.0);
                         let a = &mut doc.schedule.activities[idx];
                         ui.heading(&a.code);
                         egui::Grid::new("act_fields")
@@ -1029,17 +1147,7 @@ impl V6App {
                                         .changed();
                                     ui.end_row();
                                 }
-                                for c in &a.constraints {
-                                    ui.label("Constraint");
-                                    ui.label(format!(
-                                        "{}{}",
-                                        c.kind.label(),
-                                        c.date
-                                            .map(|d| format!(" {}", d.format("%d-%b-%Y")))
-                                            .unwrap_or_default()
-                                    ));
-                                    ui.end_row();
-                                }
+                                changed |= constraint_rows(ui, sel, a, data_date);
                                 for (label, date) in [
                                     ("Expected finish", a.expected_finish),
                                     ("Suspended", a.suspend),
@@ -1745,6 +1853,13 @@ impl V6App {
 impl eframe::App for V6App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Edits to different activities are separate undo steps.
+        if self.selected != self.undo_selected {
+            self.undo_selected = self.selected;
+            if let Some(d) = self.doc.as_mut() {
+                d.end_undo_step();
+            }
+        }
         let (open, save, recalc, dropped) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&OPEN),
@@ -1770,12 +1885,19 @@ impl eframe::App for V6App {
             self.open_path(&p);
         }
         if self.doc.is_some() && !ctx.egui_wants_keyboard_input() {
-            let (add, del) = ctx.input_mut(|i| {
+            let (add, del, undo, redo) = ctx.input_mut(|i| {
                 (
                     i.consume_shortcut(&ADD) || i.consume_shortcut(&ADD_MAC),
                     i.consume_shortcut(&DELETE) || i.consume_key(Modifiers::NONE, Key::Backspace),
+                    i.consume_shortcut(&UNDO),
+                    i.consume_shortcut(&REDO) || i.consume_shortcut(&REDO_Y),
                 )
             });
+            if redo {
+                self.undo(true);
+            } else if undo {
+                self.undo(false);
+            }
             if add {
                 self.add_activity();
             }
@@ -1904,4 +2026,122 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), Box<dyn std::erro
         .collect();
     enc.write_header()?.write_image_data(&data)?;
     Ok(())
+}
+
+/// Read a date typed as 02-Mar-2026, 2 Mar 2026 or 2026-03-02.
+fn parse_date(t: &str) -> Option<chrono::NaiveDate> {
+    let t = t.trim();
+    ["%d-%b-%Y", "%d %b %Y", "%Y-%m-%d", "%d/%m/%Y"]
+        .iter()
+        .find_map(|f| chrono::NaiveDate::parse_from_str(t, f).ok())
+}
+
+/// Editable primary and secondary constraints (as in P6). Returns whether
+/// anything changed.
+fn constraint_rows(
+    ui: &mut egui::Ui,
+    sel: ActivityId,
+    a: &mut v6_core::Activity,
+    data_date: chrono::NaiveDate,
+) -> bool {
+    use v6_core::{Constraint, ConstraintKind};
+    let mut changed = false;
+    let mut remove = None;
+    for (n, c) in a.constraints.iter_mut().enumerate().take(2) {
+        ui.label(if n == 0 {
+            "Constraint"
+        } else {
+            "Secondary constraint"
+        });
+        ui.horizontal(|ui| {
+            let before = c.kind;
+            egui::ComboBox::from_id_salt(("cstr_kind", sel, n))
+                .selected_text(c.kind.label())
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for k in ConstraintKind::ALL {
+                        ui.selectable_value(&mut c.kind, k, k.label());
+                    }
+                });
+            if c.kind != before {
+                if !c.kind.has_date() {
+                    c.date = None;
+                } else if c.date.is_none() {
+                    c.date = Some(data_date);
+                }
+                changed = true;
+            }
+            if c.kind.has_date() {
+                let shown = c
+                    .date
+                    .map(|d| d.format("%d-%b-%Y").to_string())
+                    .unwrap_or_default();
+                let id = ui.make_persistent_id(("cstr_date", sel, n));
+                let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or(shown.clone());
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(96.0)
+                        .hint_text("dd-Mon-yyyy"),
+                );
+                let parsed = parse_date(&text);
+                if r.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                    if r.changed() && parsed.is_some() && parsed != c.date {
+                        c.date = parsed;
+                        changed = true;
+                    }
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                }
+                if parsed.is_none() && !text.trim().is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, "?")
+                        .on_hover_text("Type a date like 02-Mar-2026");
+                }
+            }
+            if ui
+                .small_button("🗑")
+                .on_hover_text("Remove this constraint")
+                .clicked()
+            {
+                remove = Some(n);
+            }
+        });
+        ui.end_row();
+    }
+    if let Some(n) = remove {
+        a.constraints.remove(n);
+        changed = true;
+    }
+    if a.constraints.len() < 2 {
+        ui.label("");
+        if ui
+            .small_button(if a.constraints.is_empty() {
+                "➕ Add constraint"
+            } else {
+                "➕ Add secondary constraint"
+            })
+            .clicked()
+        {
+            a.constraints.push(Constraint {
+                kind: ConstraintKind::StartOnOrAfter,
+                date: Some(data_date),
+            });
+            changed = true;
+        }
+        ui.end_row();
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn typed_dates() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 3, 2);
+        for t in ["02-Mar-2026", " 2 Mar 2026", "2026-03-02", "02/03/2026"] {
+            assert_eq!(super::parse_date(t), d, "{t}");
+        }
+        assert_eq!(super::parse_date("31-Feb-2026"), None);
+        assert_eq!(super::parse_date("soon"), None);
+    }
 }

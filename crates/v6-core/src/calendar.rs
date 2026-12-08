@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::CalendarId;
 
 /// A working-day calendar: a weekly pattern plus dated exceptions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Calendar {
     pub id: CalendarId,
     pub name: String,

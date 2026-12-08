@@ -12,13 +12,14 @@ use v6_core::{ActivityId, ActivityKind, Status, WbsId};
 
 pub const ROW_H: f32 = 22.0;
 const HEADER_H: f32 = 44.0;
-const COLUMNS: [(&str, f32); 6] = [
+const COLUMNS: [(&str, f32); 7] = [
     ("Activity ID", 92.0),
     ("Activity name", 260.0),
     ("Dur", 44.0),
     ("Start", 84.0),
     ("Finish", 84.0),
     ("Float", 48.0),
+    ("BL Var", 52.0),
 ];
 
 pub fn table_width() -> f32 {
@@ -32,6 +33,8 @@ pub struct GanttView {
     pub scroll_days: f32,
     pub show_links: bool,
     pub show_float: bool,
+    /// Draw baseline bars under the current bars.
+    pub show_baseline: bool,
     /// Bring this activity into view on the next frame.
     pub scroll_to: Option<ActivityId>,
 }
@@ -43,6 +46,7 @@ impl Default for GanttView {
             scroll_days: 0.0,
             show_links: true,
             show_float: true,
+            show_baseline: true,
             scroll_to: None,
         }
     }
@@ -65,6 +69,7 @@ struct Palette {
     actual: Color32,
     summary: Color32,
     float: Color32,
+    baseline: Color32,
     link: Color32,
     link_critical: Color32,
     data_date: Color32,
@@ -90,6 +95,7 @@ impl Palette {
                 actual: Color32::from_rgb(90, 140, 230),
                 summary: Color32::from_gray(200),
                 float: Color32::from_gray(120),
+                baseline: Color32::from_rgb(214, 160, 30),
                 link: Color32::from_gray(120),
                 link_critical: Color32::from_rgb(200, 90, 90),
                 data_date: Color32::from_rgb(90, 150, 255),
@@ -112,6 +118,7 @@ impl Palette {
                 actual: Color32::from_rgb(50, 100, 210),
                 summary: Color32::from_gray(40),
                 float: Color32::from_gray(140),
+                baseline: Color32::from_rgb(235, 185, 60),
                 link: Color32::from_gray(140),
                 link_critical: Color32::from_rgb(200, 60, 60),
                 data_date: Color32::from_rgb(40, 110, 240),
@@ -367,7 +374,7 @@ pub fn show(
                 x += COLUMNS[k].1;
                 r
             };
-            let c = [col(0), col(1), col(2), col(3), col(4), col(5)];
+            let c = [col(0), col(1), col(2), col(3), col(4), col(5), col(6)];
 
             match row {
                 Row::Wbs {
@@ -506,8 +513,33 @@ pub fn show(
                             );
                         }
 
+                        if let Some(v) = doc.finish_variance(a.id) {
+                            let color = if v < 0 { pal.critical } else { pal.text };
+                            cell(
+                                &painter,
+                                c[6],
+                                &format!("{v}d"),
+                                Align2::RIGHT_CENTER,
+                                &font,
+                                color,
+                            );
+                        }
+
                         // Bar.
                         let y = rect.center().y;
+                        if view.show_baseline
+                            && let Some(&(bs, bf)) =
+                                doc.baseline.as_ref().and_then(|b| b.dates.get(&a.id))
+                        {
+                            // Inclusive finish: the bar covers the finish day.
+                            let bx0 = x_of(bs);
+                            let bx1 = x_of(add_days(bf, 1)).max(bx0 + 2.0);
+                            gp.rect_filled(
+                                Rect::from_min_max(pos2(bx0, y + 6.5), pos2(bx1, y + 9.5)),
+                                1.0,
+                                pal.baseline,
+                            );
+                        }
                         let color = if r.critical { pal.critical } else { pal.normal };
                         let x0 = x_of(r.early_start);
                         let x1 = x_of(r.early_finish);

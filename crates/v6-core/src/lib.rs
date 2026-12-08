@@ -113,6 +113,31 @@ pub enum ConstraintKind {
 }
 
 impl ConstraintKind {
+    pub const ALL: [Self; 9] = [
+        Self::StartOn,
+        Self::StartOnOrAfter,
+        Self::StartOnOrBefore,
+        Self::FinishOn,
+        Self::FinishOnOrAfter,
+        Self::FinishOnOrBefore,
+        Self::MandatoryStart,
+        Self::MandatoryFinish,
+        Self::AsLateAsPossible,
+    ];
+
+    /// Whether the constraint date is a finish date (inclusive day).
+    pub fn is_finish(self) -> bool {
+        matches!(
+            self,
+            Self::FinishOn | Self::FinishOnOrAfter | Self::FinishOnOrBefore | Self::MandatoryFinish
+        )
+    }
+
+    /// Whether the constraint needs a date.
+    pub fn has_date(self) -> bool {
+        self != Self::AsLateAsPossible
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::StartOn => "Start on",
@@ -147,7 +172,7 @@ pub struct ReferenceDates {
     pub free_float_days: Option<f64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
     pub id: ActivityId,
     pub code: String,
@@ -211,7 +236,7 @@ pub struct Relationship {
     pub lag_days: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Wbs {
     pub id: WbsId,
     pub parent: Option<WbsId>,
@@ -220,7 +245,7 @@ pub struct Wbs {
     pub seq: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Project {
     pub id: u64,
     pub code: String,
@@ -458,7 +483,7 @@ pub struct Assignment {
     pub units_per_day: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Schedule {
     pub project: Project,
     pub calendars: Vec<Calendar>,

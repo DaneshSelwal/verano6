@@ -74,6 +74,24 @@ fn constraint_kind(code: &str) -> Option<ConstraintKind> {
     })
 }
 
+fn read_constraint(kind: Option<&str>, date: Option<&str>) -> Option<Constraint> {
+    let kind = kind.and_then(constraint_kind)?;
+    let date = if kind.is_finish() {
+        finish_date(date)
+    } else {
+        start_date(date)
+    };
+    Some(Constraint { kind, date })
+}
+
+fn constraint_date(c: &Constraint) -> String {
+    match c.date {
+        Some(d) if c.kind.is_finish() => fmt_finish(d),
+        Some(d) => fmt_start(d),
+        None => String::new(),
+    }
+}
+
 fn constraint_code(k: ConstraintKind) -> &'static str {
     match k {
         ConstraintKind::StartOn => "CS_MSO",
@@ -662,20 +680,8 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
         a.suspend = start_date(tt.get(r, "suspend_date"));
         a.resume = start_date(tt.get(r, "resume_date"));
         for (k, d) in [("cstr_type", "cstr_date"), ("cstr_type2", "cstr_date2")] {
-            if let Some(kind) = tt.get(r, k).and_then(constraint_kind) {
-                let is_finish = matches!(
-                    kind,
-                    ConstraintKind::FinishOn
-                        | ConstraintKind::FinishOnOrAfter
-                        | ConstraintKind::FinishOnOrBefore
-                        | ConstraintKind::MandatoryFinish
-                );
-                let date = if is_finish {
-                    finish_date(tt.get(r, d))
-                } else {
-                    start_date(tt.get(r, d))
-                };
-                a.constraints.push(Constraint { kind, date });
+            if let Some(c) = read_constraint(tt.get(r, k), tt.get(r, d)) {
+                a.constraints.push(c);
             }
         }
         let reference = ReferenceDates {
@@ -1115,6 +1121,25 @@ fn write_task_fields(x: &mut XerFile, s: &Schedule) {
             "wbs_id",
             a.wbs.map(|w| w.to_string()).unwrap_or_default(),
         );
+        // Constraints: rewrite both slots only when they changed.
+        let row = &tt.rows[i];
+        let old: Vec<Constraint> = [("cstr_type", "cstr_date"), ("cstr_type2", "cstr_date2")]
+            .iter()
+            .filter_map(|(k, d)| read_constraint(tt.get(row, k), tt.get(row, d)))
+            .collect();
+        if old != a.constraints {
+            let slots = [("cstr_type", "cstr_date"), ("cstr_type2", "cstr_date2")];
+            for (n, (k, d)) in slots.into_iter().enumerate() {
+                let c = a.constraints.get(n);
+                tt.set(
+                    i,
+                    k,
+                    c.map(|c| constraint_code(c.kind).to_string())
+                        .unwrap_or_default(),
+                );
+                tt.set(i, d, c.map(constraint_date).unwrap_or_default());
+            }
+        }
         let old = num(tt.get(&tt.rows[i], "target_drtn_hr_cnt")).map(|h| (h / hpd).round() as i64);
         if old != Some(a.duration_days) {
             tt.set(i, "target_drtn_hr_cnt", hours(a.duration_days as f64, hpd));
@@ -1303,18 +1328,7 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
     for a in &s.activities {
         let hpd = s.calendar_for(a).hours_per_day;
         let c = |n: usize| a.constraints.get(n);
-        let cdate = |n: usize| {
-            c(n).and_then(|c| {
-                c.date.map(|d| match c.kind {
-                    ConstraintKind::FinishOn
-                    | ConstraintKind::FinishOnOrAfter
-                    | ConstraintKind::FinishOnOrBefore
-                    | ConstraintKind::MandatoryFinish => fmt_finish(d),
-                    _ => fmt_start(d),
-                })
-            })
-            .unwrap_or_default()
-        };
+        let cdate = |n: usize| c(n).map(constraint_date).unwrap_or_default();
         task.rows.push(vec![
             a.id.to_string(),
             s.project.id.to_string(),

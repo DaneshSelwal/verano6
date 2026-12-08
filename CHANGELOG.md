@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Undo and redo for every edit (⌘Z / Ctrl+Z, ⇧⌘Z / Ctrl+Y).
+- Baselines: set and clear, baseline bars, finish-variance column, stored next to the XER.
+- Editable primary and secondary constraints, saved back to the XER.
+
 ## [0.1.0] - 2026-12-04
 
 First public release.

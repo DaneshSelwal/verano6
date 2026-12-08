@@ -26,7 +26,7 @@ fn main() -> eframe::Result {
     }
     // v6 [file.xer] [--demo] [--select ID] [--level] [--resources]
     //    [--window options|level|checks] [--project SHORT_NAME]
-    //    [--filter Critical] [--screenshot out.png]
+    //    [--filter Critical] [--baseline] [--screenshot out.png]
     let mut launch = app::Launch::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
             "--window" => launch.window = it.next().cloned(),
             "--project" => launch.project = it.next().cloned(),
             "--filter" => launch.filter = it.next().cloned(),
+            "--baseline" => launch.baseline = true,
             _ if !a.starts_with("--") => launch.open = Some(PathBuf::from(a)),
             _ => {}
         }

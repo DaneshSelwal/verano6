@@ -461,3 +461,40 @@ fn corrupted_files_never_panic() {
         }
     }
 }
+
+#[test]
+fn edited_constraints_reach_the_xer() {
+    use v6_core::{Constraint, ConstraintKind};
+    let xer = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/v6-demo-office-fitout.xer"
+    ))
+    .unwrap();
+    let x = XerFile::parse(&xer).unwrap();
+    let mut s = load_schedule(&x).unwrap();
+    let d = chrono::NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+    s.activities[3].constraints = vec![
+        Constraint {
+            kind: ConstraintKind::StartOnOrAfter,
+            date: Some(d),
+        },
+        Constraint {
+            kind: ConstraintKind::FinishOnOrBefore,
+            date: Some(d + chrono::Duration::days(20)),
+        },
+    ];
+    s.activities[4].constraints = vec![Constraint {
+        kind: ConstraintKind::AsLateAsPossible,
+        date: None,
+    }];
+    s.activities[5].constraints.clear();
+    let mut y = x.clone();
+    update_xer_structure(&mut y, &s);
+    let back = load_schedule(&XerFile::parse(&y.to_bytes()).unwrap()).unwrap();
+    for i in 3..=5 {
+        assert_eq!(back.activities[i].constraints, s.activities[i].constraints);
+    }
+    // Unchanged activities keep P6's exact text.
+    let t = |f: &XerFile| f.table("TASK").unwrap().rows[0].clone();
+    assert_eq!(t(&x), t(&y));
+}

@@ -106,7 +106,71 @@ pub struct Doc {
     pub generation: u64,
     /// Projects with activities in the source XER file.
     pub projects_in_file: usize,
+    /// Undo/redo history of the schedule.
+    history: History,
+    /// Dates frozen with Project → Set baseline, for variance.
+    pub baseline: Option<Baseline>,
 }
+
+/// A frozen copy of each activity's start and finish, kept next to the
+/// XER file as `<file>.xer.v6baseline` (a small text file).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Baseline {
+    /// When it was set, as shown to the user.
+    pub label: String,
+    pub dates: HashMap<ActivityId, (NaiveDate, NaiveDate)>,
+}
+
+impl Baseline {
+    const HEADER: &str = "V6 baseline";
+
+    pub fn to_text(&self) -> String {
+        let mut ids: Vec<_> = self.dates.keys().copied().collect();
+        ids.sort_unstable();
+        let mut out = format!("{}\t{}\n", Self::HEADER, self.label);
+        for id in ids {
+            let (s, f) = self.dates[&id];
+            out += &format!("{id}\t{s}\t{f}\n");
+        }
+        out
+    }
+
+    /// Read a baseline file; damaged lines are skipped.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        let label = lines.next()?.strip_prefix(Self::HEADER)?.trim().to_string();
+        let dates = lines
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let id = f.next()?.trim().parse().ok()?;
+                let s = f.next()?.trim().parse().ok()?;
+                let e = f.next()?.trim().parse().ok()?;
+                Some((id, (s, e)))
+            })
+            .collect();
+        Some(Self { label, dates })
+    }
+
+    pub fn file_for(xer: &std::path::Path) -> PathBuf {
+        let mut name = xer.as_os_str().to_owned();
+        name.push(".v6baseline");
+        PathBuf::from(name)
+    }
+}
+
+/// Snapshots of the schedule for undo and redo. Quick edits in a row
+/// (dragging a value, typing a name) are kept as one step.
+#[derive(Debug, Default)]
+struct History {
+    undo: Vec<Schedule>,
+    redo: Vec<Schedule>,
+    /// The schedule as of the last recorded state.
+    current: Option<Schedule>,
+    last_edit: Option<std::time::Instant>,
+}
+
+/// Edits closer together than this are one undo step.
+const COALESCE: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// Write a file so that it is never left half-written: write a temporary
 /// file next to it, flush it to disk, then rename it over the original.
@@ -154,7 +218,14 @@ impl Doc {
             origin: NaiveDate::MIN,
             generation: 0,
             projects_in_file: 0,
+            history: History::default(),
+            baseline: None,
         };
+        d.baseline = d
+            .path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(Baseline::file_for(p)).ok())
+            .and_then(|t| Baseline::parse(&t));
         d.projects_in_file = d
             .xer
             .as_ref()
@@ -225,7 +296,110 @@ impl Doc {
             .checked_sub_days(chrono::Days::new(7))
             .unwrap_or(first);
         self.generation += 1;
+        self.record();
         self.rebuild_rows(collapsed);
+    }
+
+    /// Note the schedule's state for undo, if it changed.
+    fn record(&mut self) {
+        let h = &mut self.history;
+        let Some(cur) = &h.current else {
+            h.current = Some(self.schedule.clone());
+            return;
+        };
+        if *cur == self.schedule {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let merge = h.last_edit.is_some_and(|t| now - t < COALESCE) && !h.undo.is_empty();
+        let prev = h.current.replace(self.schedule.clone()).unwrap();
+        if !merge {
+            h.undo.push(prev);
+            // Keep memory bounded on very large schedules.
+            let cap = if self.schedule.activities.len() > 5_000 {
+                20
+            } else {
+                100
+            };
+            if h.undo.len() > cap {
+                h.undo.remove(0);
+            }
+        }
+        h.redo.clear();
+        h.last_edit = Some(now);
+    }
+
+    /// Freeze the current dates as the baseline.
+    pub fn set_baseline(&mut self, label: String) -> bool {
+        let Ok(r) = &self.result else { return false };
+        let dates = r
+            .activities
+            .iter()
+            .map(|(&id, a)| (id, (a.start, a.finish)))
+            .collect();
+        self.baseline = Some(Baseline { label, dates });
+        true
+    }
+
+    /// Write (or remove) the baseline file next to the XER file.
+    pub fn save_baseline(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let file = Baseline::file_for(path);
+        match &self.baseline {
+            Some(b) => write_atomic(&file, b.to_text().as_bytes()),
+            None => match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Finish variance in calendar days (positive = ahead of baseline).
+    pub fn finish_variance(&self, id: ActivityId) -> Option<i64> {
+        let (_, bf) = *self.baseline.as_ref()?.dates.get(&id)?;
+        let f = self.result.as_ref().ok()?.activities.get(&id)?.finish;
+        Some((bf - f).num_days())
+    }
+
+    /// End the current undo step, so the next edit starts a new one.
+    pub fn end_undo_step(&mut self) {
+        self.history.last_edit = None;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
+    }
+
+    pub fn undo(&mut self, collapsed: &HashSet<WbsId>) -> bool {
+        let Some(prev) = self.history.undo.pop() else {
+            return false;
+        };
+        let cur = std::mem::replace(&mut self.schedule, prev.clone());
+        self.history.redo.push(cur);
+        self.history.current = Some(prev);
+        self.history.last_edit = None;
+        self.dirty = true;
+        self.recalc(collapsed);
+        true
+    }
+
+    pub fn redo(&mut self, collapsed: &HashSet<WbsId>) -> bool {
+        let Some(next) = self.history.redo.pop() else {
+            return false;
+        };
+        let cur = std::mem::replace(&mut self.schedule, next.clone());
+        self.history.undo.push(cur);
+        self.history.current = Some(next);
+        self.history.last_edit = None;
+        self.dirty = true;
+        self.recalc(collapsed);
+        true
     }
 
     pub fn title(&self) -> String {
@@ -498,6 +672,7 @@ impl Doc {
 
     /// Add a new activity in the same WBS (and calendar) as `near`.
     pub fn add_activity(&mut self, near: Option<ActivityId>) -> ActivityId {
+        self.end_undo_step();
         let near = near.and_then(|n| self.schedule.activity(n)).cloned();
         let id = self.next_activity_id();
         let code = self.next_activity_code(near.as_ref().map(|a| a.code.as_str()));
@@ -520,6 +695,7 @@ impl Doc {
 
     /// Delete an activity with its relationships and resource assignments.
     pub fn delete_activity(&mut self, id: ActivityId) {
+        self.end_undo_step();
         let s = &mut self.schedule;
         s.activities.retain(|a| a.id != id);
         s.relationships
@@ -532,6 +708,62 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baseline_round_trip_and_variance() {
+        let mut d = Doc::new(crate::sample::sample_schedule(), None, None);
+        assert!(d.set_baseline("now".into()));
+        let id = d
+            .schedule
+            .activities
+            .iter()
+            .find(|a| a.status == Status::NotStarted && a.duration_days > 0)
+            .unwrap()
+            .id;
+        assert_eq!(d.finish_variance(id), Some(0));
+        let b = d.baseline.clone().unwrap();
+        let text = b.to_text() + "junk line\n1\tbad\n";
+        assert_eq!(Baseline::parse(&text), Some(b));
+        assert_eq!(Baseline::parse("nonsense"), None);
+        // Longer work moves the finish later: negative variance.
+        let i = d
+            .schedule
+            .activities
+            .iter()
+            .position(|a| a.id == id)
+            .unwrap();
+        d.schedule.activities[i].duration_days += 5;
+        d.recalc(&HashSet::new());
+        assert!(d.finish_variance(id).unwrap() < 0);
+    }
+
+    #[test]
+    fn undo_and_redo_edits() {
+        let none = HashSet::new();
+        let mut d = Doc::new(crate::sample::sample_schedule(), None, None);
+        assert!(!d.can_undo());
+        let before = d.schedule.clone();
+        d.schedule.activities[0].duration_days += 3;
+        d.recalc(&none);
+        // A quick second edit joins the same step.
+        d.schedule.activities[0].duration_days += 1;
+        d.recalc(&none);
+        d.end_undo_step();
+        let id = d.add_activity(None);
+        d.recalc(&none);
+        assert!(d.schedule.activity(id).is_some());
+        assert!(d.undo(&none));
+        assert!(d.schedule.activity(id).is_none());
+        assert!(d.undo(&none));
+        assert_eq!(d.schedule, before);
+        assert!(!d.can_undo());
+        assert!(d.redo(&none) && d.redo(&none));
+        assert!(d.schedule.activity(id).is_some());
+        assert!(!d.can_redo());
+        // F9 without changes adds no step.
+        d.recalc(&none);
+        assert!(d.undo(&none) && d.undo(&none) && !d.can_undo());
+    }
 
     #[test]
     fn add_number_filter_and_delete_activities() {

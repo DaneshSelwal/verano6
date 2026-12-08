@@ -83,6 +83,9 @@
   - Edit the ID, name, type, original and remaining duration, and resource units.
   - Assign and remove predecessors and successors, and change their type and lag.
   - Driving links are marked. A link that would create a loop is refused.
+- **Undo and redo** for every edit (quick edits in a row count as one step).
+- **Constraints:** add, change and remove primary and secondary constraints; they are saved back to the XER.
+- **Baselines:** *Project → Set baseline* freezes today's dates. Baseline bars appear under the current bars, and the **BL Var** column shows finish variance in days. The baseline is kept in a small `.v6baseline` file next to the XER.
 - **Filter bar:**
   - All Activities, Critical, Milestones, Not Started, In Progress, Completed, Negative Float and 4-Week Look-ahead.
   - Search by ID or name.
@@ -155,6 +158,8 @@ cargo run --release -p v6-app
 | Schedule | F9 | F9 |
 | Add activity | Insert or Ctrl+N | ⌘N |
 | Delete activity | Delete | Delete (⌫) |
+| Undo | Ctrl+Z | ⌘Z |
+| Redo | Ctrl+Y or Ctrl+Shift+Z | ⇧⌘Z |
 | Zoom timeline | Ctrl + scroll | ⌘ + scroll |
 
 ### Command line
@@ -222,10 +227,10 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 - **Float paths and links:** multiple float paths and external (cross-project) links are not supported.
 - **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.
 - **Leveling priority:** there's no activity priority field to sort on yet.
-- **P6 features not built yet:** costs, baselines, activity codes, user-defined fields, group & sort, saved layouts, and the EPS/WBS/Resources windows. Constraints and calendars are read-only in the app.
+- **P6 features not built yet:** costs, activity codes, user-defined fields, group & sort, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
 - **File formats:** P6 XML is not read; only XER. New XER files created in V6 haven't yet been tested importing into P6.
 
-**Next up:** baselines with variance columns, activity codes with group & sort, editable constraints and calendars, P6 XML import, and signed release builds.
+**Next up:** activity codes with group & sort, editable calendars, P6 XML import, and signed release builds.
 
 ## Clean-room statement
 
