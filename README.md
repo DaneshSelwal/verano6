@@ -74,6 +74,8 @@
 
 ![Leveling](docs/leveling.png)
 
+![Grouped by activity code](docs/codes.png)
+
 ### Editing
 
 - **Add and delete activities.**
@@ -86,6 +88,9 @@
 - **Undo and redo** for every edit (quick edits in a row count as one step).
 - **Constraints:** add, change and remove primary and secondary constraints; they are saved back to the XER.
 - **Baselines:** *Project → Set baseline* freezes today's dates. Baseline bars appear under the current bars, and the **BL Var** column shows finish variance in days. The baseline is kept in a small `.v6baseline` file next to the XER.
+- **Calendars:** *Project → Calendars* edits each calendar's work week, hours per day, holidays and extra work days, and any activity's calendar can be changed in its details. Calendars you don't change keep P6's exact data.
+- **Activity codes:** read from P6 (ACTVTYPE, ACTVCODE, TASKACTV), shown and edited in the activity details, and saved back.
+- **Group & sort:** group the table by WBS, by any activity code, or not at all; sort by start, finish, total float, ID, name or duration, ascending or descending.
 - **Filter bar:**
   - All Activities, Critical, Milestones, Not Started, In Progress, Completed, Negative Float and 4-Week Look-ahead.
   - Search by ID or name.
@@ -227,10 +232,10 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 - **Float paths and links:** multiple float paths and external (cross-project) links are not supported.
 - **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.
 - **Leveling priority:** there's no activity priority field to sort on yet.
-- **P6 features not built yet:** costs, activity codes, user-defined fields, group & sort, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
+- **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
 - **File formats:** P6 XML is not read; only XER. New XER files created in V6 haven't yet been tested importing into P6.
 
-**Next up:** activity codes with group & sort, editable calendars, P6 XML import, and signed release builds.
+**Next up:** printing and PDF export, in-app help, P6 XML import, and signed release builds.
 
 ## Clean-room statement
 

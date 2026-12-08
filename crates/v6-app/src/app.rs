@@ -1,4 +1,4 @@
-use crate::doc::{Doc, NO_WBS, QuickFilter};
+use crate::doc::{Doc, Grouping, NO_WBS, QuickFilter, SortKey};
 use crate::gantt::{self, Action, GanttView};
 use crate::sample::sample_schedule;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
@@ -85,6 +85,8 @@ pub struct Launch {
     pub project: Option<String>,
     /// Quick filter to apply at start (its label, e.g. "Critical").
     pub filter: Option<String>,
+    /// Group by this activity code type name (or "none") at start.
+    pub group: Option<String>,
     /// Set a baseline before anything else (in memory only).
     pub baseline: bool,
 }
@@ -144,6 +146,18 @@ impl V6App {
                 .find(|k| k.label().eq_ignore_ascii_case(&f))
         {
             doc.filter.kind = k;
+            doc.rebuild_rows(&app.collapsed);
+        }
+        if let (Some(g), Some(doc)) = (launch.group, app.doc.as_mut()) {
+            doc.layout.group = if g.eq_ignore_ascii_case("none") {
+                Grouping::None
+            } else {
+                doc.schedule
+                    .code_types
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(&g))
+                    .map_or(Grouping::Wbs, |t| Grouping::Code(t.id))
+            };
             doc.rebuild_rows(&app.collapsed);
         }
         match launch.window.as_deref() {
@@ -834,8 +848,48 @@ impl V6App {
     /// P6-style "Filter:" bar above the activity table.
     fn filter_bar(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = self.doc.as_mut() else { return };
-        let before = doc.filter.clone();
+        let before = (doc.filter.clone(), doc.layout);
         ui.horizontal(|ui| {
+            ui.label("Group by:");
+            let group_label = |g: Grouping| match g {
+                Grouping::Wbs => "WBS".to_string(),
+                Grouping::None => "No grouping".to_string(),
+                Grouping::Code(t) => doc
+                    .schedule
+                    .code_types
+                    .iter()
+                    .find(|c| c.id == t)
+                    .map_or("Code".into(), |c| c.name.clone()),
+            };
+            let current = group_label(doc.layout.group);
+            let mut group = doc.layout.group;
+            egui::ComboBox::from_id_salt("group_by")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut group, Grouping::Wbs, "WBS");
+                    for t in &doc.schedule.code_types {
+                        ui.selectable_value(&mut group, Grouping::Code(t.id), &t.name);
+                    }
+                    ui.selectable_value(&mut group, Grouping::None, "No grouping");
+                });
+            doc.layout.group = group;
+            ui.label("Sort by:");
+            egui::ComboBox::from_id_salt("sort_by")
+                .selected_text(doc.layout.sort.label())
+                .show_ui(ui, |ui| {
+                    for k in SortKey::ALL {
+                        ui.selectable_value(&mut doc.layout.sort, k, k.label());
+                    }
+                });
+            let arrow = if doc.layout.descending { "⬇" } else { "⬆" };
+            if ui
+                .small_button(arrow)
+                .on_hover_text("Ascending or descending")
+                .clicked()
+            {
+                doc.layout.descending = !doc.layout.descending;
+            }
+            ui.separator();
             ui.label("Filter:");
             egui::ComboBox::from_id_salt("quick_filter")
                 .selected_text(doc.filter.kind.label())
@@ -863,7 +917,7 @@ impl V6App {
                 );
             }
         });
-        if doc.filter != before {
+        if (doc.filter.clone(), doc.layout) != before {
             doc.rebuild_rows(&self.collapsed);
         }
     }

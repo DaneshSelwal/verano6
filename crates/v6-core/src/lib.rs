@@ -197,6 +197,40 @@ pub struct Activity {
     /// … and resumes at the start of this day.
     pub resume: Option<NaiveDate>,
     pub reference: Option<ReferenceDates>,
+    /// Activity code values, by code type.
+    pub codes: std::collections::BTreeMap<CodeTypeId, CodeValueId>,
+}
+
+pub type CodeTypeId = u64;
+pub type CodeValueId = u64;
+
+/// An activity code type, such as "Phase" or "Responsibility".
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeType {
+    pub id: CodeTypeId,
+    pub name: String,
+    pub seq: i64,
+}
+
+/// One value of an activity code type, such as "DES  Design".
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeValue {
+    pub id: CodeValueId,
+    pub code_type: CodeTypeId,
+    pub short_name: String,
+    pub name: String,
+    pub seq: i64,
+}
+
+impl CodeValue {
+    /// "SHORT  Description", or just one of them when they match.
+    pub fn label(&self) -> String {
+        if self.name.is_empty() || self.name == self.short_name {
+            self.short_name.clone()
+        } else {
+            format!("{}  {}", self.short_name, self.name)
+        }
+    }
 }
 
 impl Activity {
@@ -223,6 +257,7 @@ impl Activity {
             suspend: None,
             resume: None,
             reference: None,
+            codes: Default::default(),
         }
     }
 }
@@ -494,6 +529,8 @@ pub struct Schedule {
     pub assignments: Vec<Assignment>,
     pub options: ScheduleOptions,
     pub level: LevelSettings,
+    pub code_types: Vec<CodeType>,
+    pub code_values: Vec<CodeValue>,
 }
 
 impl Schedule {
@@ -508,6 +545,8 @@ impl Schedule {
             assignments: Vec::new(),
             options: ScheduleOptions::default(),
             level: LevelSettings::default(),
+            code_types: Vec::new(),
+            code_values: Vec::new(),
         }
     }
 

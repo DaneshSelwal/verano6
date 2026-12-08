@@ -1,8 +1,8 @@
-ERMHDR	19.12	2026-12-03	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
+ERMHDR	19.12	2026-12-08	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %T	CALENDAR
 %F	clndr_id	default_flag	clndr_name	proj_id	base_clndr_id	last_chng_date	clndr_type	day_hr_cnt	week_hr_cnt	month_hr_cnt	year_hr_cnt	rsrc_private	clndr_data
-%R	1	Y	Office 5-day			2026-12-03 00:00	CA_Base	8	40	173.33333333333334	2080	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()()) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) (0||1(d|46085)()) ))))
-%R	2	N	Site 6-day			2026-12-03 00:00	CA_Base	8	48	208	2496	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) ))))
+%R	1	Y	Office 5-day			2026-12-08 00:00	CA_Base	8	40	173.33333333333334	2080	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()()) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) (0||1(d|46085)()) ))))
+%R	2	N	Site 6-day			2026-12-08 00:00	CA_Base	8	48	208	2496	N	(0||CalendarData()((0||DaysOfWeek()((0||1()()) (0||2()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||3()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||4()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||5()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||6()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) (0||7()((0||0(s|08:00|f|12:00)()) (0||1(s|13:00|f|17:00)()))) ))(0||VIEW(ShowTotal|Y)())(0||Exceptions()((0||0(d|46048)()) ))))
 %T	PROJECT
 %F	proj_id	proj_short_name	clndr_id	plan_start_date	last_recalc_date	scd_end_date	critical_path_type
 %R	1	V6-DEMO	1	2026-01-14 08:00	2026-01-14 08:00	2026-03-31 17:00	CT_TotFloat
@@ -30,6 +30,18 @@ ERMHDR	19.12	2026-12-03	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %R	3	103	4	2026-01-14 08:00
 %R	4	104	4	2026-01-14 08:00
 %R	5	105	2	2026-01-14 08:00
+%T	ACTVTYPE
+%F	actv_code_type_id	actv_short_len	seq_num	actv_code_type	proj_id	wbs_id	actv_code_type_scope
+%R	1	10	1	Responsibility	1		AS_Project
+%R	2	10	2	Floor	1		AS_Project
+%T	ACTVCODE
+%F	actv_code_id	parent_actv_code_id	actv_code_type_id	actv_code_name	short_name	seq_num	color
+%R	11		1	Client	CL	0	
+%R	12		1	General contractor	GC	1	
+%R	13		1	Services subcontractor	MEP	2	
+%R	14		1	Design team	DES	3	
+%R	21		2	Level 1	L1	4	
+%R	22		2	Level 2	L2	5	
 %T	TASK
 %F	task_id	proj_id	wbs_id	clndr_id	status_code	task_code	task_name	task_type	target_drtn_hr_cnt	remain_drtn_hr_cnt	act_start_date	act_end_date	cstr_type	cstr_date	cstr_type2	cstr_date2	expect_end_date	suspend_date	resume_date	driving_path_flag	early_start_date	early_end_date	late_start_date	late_end_date	total_float_hr_cnt	free_float_hr_cnt
 %R	1	1	10	1	TK_Complete	M1000	Notice to proceed	TT_Mile	0	0	2026-01-05 08:00	2026-01-05 17:00								N
@@ -111,4 +123,41 @@ ERMHDR	19.12	2026-12-03	Project	V6	V6	dbxDatabaseNoName	Project Management	USD
 %T	SCHEDOPTIONS
 %F	schedoptions_id	proj_id	sched_retained_logic	sched_progress_override	sched_open_critical_flag	sched_use_expect_end_flag	sched_lag_early_start_flag	sched_float_type	sched_calendar_on_relationship_lag
 %R	1	1	Y	N	N	Y	Y	FT_FF	rcal_Predecessor
+%T	TASKACTV
+%F	task_id	actv_code_type_id	actv_code_id	proj_id
+%R	1	1	11	1
+%R	2	1	14	1
+%R	3	1	11	1
+%R	4	1	13	1
+%R	5	1	12	1
+%R	6	1	13	1
+%R	7	1	12	1
+%R	7	2	22	1
+%R	8	1	12	1
+%R	8	2	21	1
+%R	9	1	12	1
+%R	9	2	22	1
+%R	10	1	13	1
+%R	10	2	21	1
+%R	11	1	13	1
+%R	11	2	22	1
+%R	12	1	13	1
+%R	12	2	21	1
+%R	13	1	12	1
+%R	13	2	22	1
+%R	14	1	12	1
+%R	14	2	21	1
+%R	15	1	12	1
+%R	15	2	22	1
+%R	16	1	12	1
+%R	16	2	21	1
+%R	17	1	13	1
+%R	17	2	22	1
+%R	18	1	13	1
+%R	18	2	21	1
+%R	19	1	12	1
+%R	19	2	22	1
+%R	20	1	12	1
+%R	21	1	12	1
+%R	22	1	11	1
 %E

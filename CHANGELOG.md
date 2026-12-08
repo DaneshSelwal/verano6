@@ -6,6 +6,9 @@
 - Undo and redo for every edit (⌘Z / Ctrl+Z, ⇧⌘Z / Ctrl+Y).
 - Baselines: set and clear, baseline bars, finish-variance column, stored next to the XER.
 - Editable primary and secondary constraints, saved back to the XER.
+- Calendars window: work week, hours per day, holidays and work-day exceptions; per-activity calendar choice. Saved to XER.
+- Activity codes: read, edit and save (ACTVTYPE, ACTVCODE, TASKACTV); the demo project has Responsibility and Floor codes.
+- Group by WBS, activity code or nothing; sort by start, finish, float, ID, name or duration.
 
 ## [0.1.0] - 2026-12-04
 

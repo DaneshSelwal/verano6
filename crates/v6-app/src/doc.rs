@@ -10,6 +10,62 @@ use v6_cpm::level::{LevelReport, Overload, Usage};
 use v6_cpm::{CpmError, ScheduleResult};
 use v6_xer::XerFile;
 
+/// How the activity table is grouped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Grouping {
+    #[default]
+    Wbs,
+    /// By the values of one activity code type.
+    Code(v6_core::CodeTypeId),
+    /// One flat list.
+    None,
+}
+
+/// How activities are ordered inside each group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortKey {
+    #[default]
+    Start,
+    Finish,
+    TotalFloat,
+    Id,
+    Name,
+    Duration,
+}
+
+impl SortKey {
+    pub const ALL: [Self; 6] = [
+        Self::Start,
+        Self::Finish,
+        Self::TotalFloat,
+        Self::Id,
+        Self::Name,
+        Self::Duration,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::Finish => "Finish",
+            Self::TotalFloat => "Total float",
+            Self::Id => "Activity ID",
+            Self::Name => "Activity name",
+            Self::Duration => "Duration",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Layout {
+    pub group: Grouping,
+    pub sort: SortKey,
+    pub descending: bool,
+}
+
+/// Band ids for code-value groups (kept clear of real WBS ids).
+pub const CODE_BAND: WbsId = u64::MAX / 2;
+/// Band id for activities without a value of the grouping code.
+pub const NO_CODE: WbsId = u64::MAX - 1;
+
 #[derive(Debug, Clone)]
 pub enum Row {
     Wbs {
@@ -96,6 +152,7 @@ pub struct Doc {
     pub usage: Usage,
     pub overloads: Vec<Overload>,
     pub filter: Filter,
+    pub layout: Layout,
     /// Activities shown / total after the filter.
     pub shown: usize,
     /// Position of each activity in `schedule.activities` (rebuilt with the rows).
@@ -194,6 +251,67 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     result
 }
 
+/// Rows grouped by an activity code (or not grouped at all).
+fn flat_rows(
+    s: &Schedule,
+    res: Option<&ScheduleResult>,
+    group: Grouping,
+    keep: impl Fn(&v6_core::Activity) -> bool,
+    order: impl Fn(&&v6_core::Activity, &&v6_core::Activity) -> std::cmp::Ordering,
+    collapsed: &HashSet<WbsId>,
+) -> (Vec<Row>, usize) {
+    let mut acts: Vec<&v6_core::Activity> = s.activities.iter().filter(|a| keep(a)).collect();
+    acts.sort_by(&order);
+    let mut rows = Vec::new();
+    let shown = acts.len();
+    let span = |list: &[&v6_core::Activity]| {
+        let it = || {
+            list.iter()
+                .filter_map(|a| res.and_then(|r| r.activities.get(&a.id)))
+        };
+        (it().map(|r| r.start).min(), it().map(|r| r.finish).max())
+    };
+    match group {
+        Grouping::Code(tid) => {
+            let mut groups: Vec<(WbsId, String, Vec<&v6_core::Activity>)> = s
+                .code_values
+                .iter()
+                .filter(|v| v.code_type == tid)
+                .map(|v| (CODE_BAND + v.id, v.label(), Vec::new()))
+                .collect();
+            let at: HashMap<WbsId, usize> =
+                groups.iter().enumerate().map(|(i, g)| (g.0, i)).collect();
+            let mut none = Vec::new();
+            for a in acts {
+                match a.codes.get(&tid).and_then(|v| at.get(&(CODE_BAND + v))) {
+                    Some(&i) => groups[i].2.push(a),
+                    None => none.push(a),
+                }
+            }
+            groups.push((NO_CODE, "(No value)".into(), none));
+            for (id, label, list) in groups {
+                if list.is_empty() {
+                    continue;
+                }
+                let (start, finish) = span(&list);
+                rows.push(Row::Wbs {
+                    id,
+                    depth: 0,
+                    label,
+                    start,
+                    finish,
+                    has_children: true,
+                });
+                if !collapsed.contains(&id) {
+                    rows.extend(list.iter().map(|a| Row::Activity { id: a.id, depth: 1 }));
+                }
+            }
+        }
+        _ => rows.extend(acts.iter().map(|a| Row::Activity { id: a.id, depth: 0 })),
+    }
+    (rows, shown)
+}
+
 /// Pseudo WBS id for activities without a (known) WBS node.
 pub const NO_WBS: WbsId = u64::MAX;
 
@@ -213,6 +331,7 @@ impl Doc {
             usage: HashMap::new(),
             overloads: vec![],
             filter: Filter::default(),
+            layout: Layout::default(),
             shown: 0,
             index: HashMap::new(),
             origin: NaiveDate::MIN,
@@ -462,12 +581,31 @@ impl Doc {
         }
         let start_of =
             |a: &v6_core::Activity| res.and_then(|r| r.activities.get(&a.id)).map(|x| x.start);
+        let layout = self.layout;
+        let order = |a: &&v6_core::Activity, b: &&v6_core::Activity| {
+            let ra = res.and_then(|r| r.activities.get(&a.id));
+            let rb = res.and_then(|r| r.activities.get(&b.id));
+            let o = match layout.sort {
+                SortKey::Start => start_of(a).cmp(&start_of(b)),
+                SortKey::Finish => ra.map(|r| r.finish).cmp(&rb.map(|r| r.finish)),
+                SortKey::TotalFloat => ra
+                    .and_then(|r| r.total_float)
+                    .cmp(&rb.and_then(|r| r.total_float)),
+                SortKey::Id => std::cmp::Ordering::Equal,
+                SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortKey::Duration => a.duration_days.cmp(&b.duration_days),
+            };
+            let o = if layout.descending { o.reverse() } else { o };
+            o.then_with(|| a.code.cmp(&b.code))
+        };
+        if layout.group != Grouping::Wbs {
+            let (rows, shown) = flat_rows(s, res, layout.group, keep, order, collapsed);
+            self.shown = shown;
+            self.finish_rows(rows);
+            return;
+        }
         for v in acts.values_mut() {
-            v.sort_by(|a, b| {
-                start_of(a)
-                    .cmp(&start_of(b))
-                    .then_with(|| a.code.cmp(&b.code))
-            });
+            v.sort_by(order);
         }
 
         // Summary dates per WBS node, bottom-up.
@@ -593,6 +731,12 @@ impl Doc {
         }
 
         self.shown = acts.values().map(Vec::len).sum();
+        self.finish_rows(rows);
+    }
+
+    /// Store the rows and rebuild the lookup tables.
+    fn finish_rows(&mut self, rows: Vec<Row>) {
+        let s = &self.schedule;
         self.index = s
             .activities
             .iter()
@@ -708,6 +852,70 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_by_code_and_sort() {
+        let none = HashSet::new();
+        let mut d = Doc::new(crate::sample::sample_schedule(), None, None);
+        let n = d.schedule.activities.len();
+        let acts = |d: &Doc| {
+            d.rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Activity { id, .. } => Some(*id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        d.layout.group = Grouping::Code(1);
+        d.rebuild_rows(&none);
+        let bands = d
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::Wbs { .. }))
+            .count();
+        assert_eq!(bands, 4, "CL, GC, MEP, DES");
+        assert_eq!(acts(&d).len(), n);
+        // Activities in each band all carry that band's value.
+        let mut band = 0;
+        for r in &d.rows {
+            match r {
+                Row::Wbs { id, .. } => band = *id - CODE_BAND,
+                Row::Activity { id, .. } => {
+                    assert_eq!(d.activity(*id).unwrap().codes.get(&1), Some(&band))
+                }
+            }
+        }
+        // Floor: activities without a floor go in "(No value)".
+        d.layout.group = Grouping::Code(2);
+        d.rebuild_rows(&none);
+        assert!(
+            d.rows
+                .iter()
+                .any(|r| matches!(r, Row::Wbs { id, .. } if *id == NO_CODE))
+        );
+        // Collapsing a band hides its activities.
+        let collapsed: HashSet<WbsId> = [NO_CODE].into();
+        d.rebuild_rows(&collapsed);
+        assert!(acts(&d).len() < n);
+        // Flat list sorted by name, descending.
+        d.layout = Layout {
+            group: Grouping::None,
+            sort: SortKey::Name,
+            descending: true,
+        };
+        d.rebuild_rows(&none);
+        let names: Vec<String> = acts(&d)
+            .iter()
+            .map(|id| d.activity(*id).unwrap().name.to_lowercase())
+            .collect();
+        assert_eq!(names.len(), n);
+        assert!(names.windows(2).all(|w| w[0] >= w[1]));
+        // Filters still apply.
+        d.filter.kind = QuickFilter::Milestones;
+        d.rebuild_rows(&none);
+        assert_eq!(d.shown, 2);
+    }
 
     #[test]
     fn baseline_round_trip_and_variance() {

@@ -6,10 +6,10 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use std::collections::{HashMap, HashSet};
 use v6_core::calendar::prev;
 use v6_core::{
-    Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, CriticalBy,
-    FloatKind, LagCalendar, LevelKey, LevelSettings, MAX_WORK_DAYS, ProgressLogic, Project,
-    ReferenceDates, RelType, Relationship, Resource, ResourceKind, Schedule, ScheduleOptions,
-    Status, Wbs,
+    Activity, ActivityKind, Assignment, Calendar, CodeType, CodeValue, Constraint, ConstraintKind,
+    CriticalBy, FloatKind, LagCalendar, LevelKey, LevelSettings, MAX_WORK_DAYS, ProgressLogic,
+    Project, ReferenceDates, RelType, Relationship, Resource, ResourceKind, Schedule,
+    ScheduleOptions, Status, Wbs,
 };
 use v6_cpm::ScheduleResult;
 
@@ -736,7 +736,121 @@ pub fn load_project(x: &XerFile, proj_id: u64) -> Result<Schedule, XerError> {
         }
     }
     load_resources(x, &mut s, &hpd, default_hpd);
+    load_codes(x, &mut s);
     Ok(s)
+}
+
+/// ACTVTYPE, ACTVCODE and TASKACTV: activity code types (global ones and
+/// this project's), their values, and each activity's values.
+fn load_codes(x: &XerFile, s: &mut Schedule) {
+    let (Some(tt), Some(ct)) = (x.table("ACTVTYPE"), x.table("ACTVCODE")) else {
+        return;
+    };
+    let proj = s.project.id;
+    for r in &tt.rows {
+        let Some(tid) = id(tt.get(r, "actv_code_type_id")) else {
+            continue;
+        };
+        if id(tt.get(r, "proj_id")).is_some_and(|p| p != proj) {
+            continue; // another project's codes
+        }
+        s.code_types.push(CodeType {
+            id: tid,
+            name: tt.get(r, "actv_code_type").unwrap_or("Code").into(),
+            seq: num(tt.get(r, "seq_num")).unwrap_or(0.0) as i64,
+        });
+    }
+    let types: HashSet<u64> = s.code_types.iter().map(|t| t.id).collect();
+    for r in &ct.rows {
+        let (Some(vid), Some(tid)) = (
+            id(ct.get(r, "actv_code_id")),
+            id(ct.get(r, "actv_code_type_id")),
+        ) else {
+            continue;
+        };
+        if !types.contains(&tid) {
+            continue;
+        }
+        s.code_values.push(CodeValue {
+            id: vid,
+            code_type: tid,
+            short_name: ct.get(r, "short_name").unwrap_or("").into(),
+            name: ct.get(r, "actv_code_name").unwrap_or("").into(),
+            seq: num(ct.get(r, "seq_num")).unwrap_or(0.0) as i64,
+        });
+    }
+    s.code_types.sort_by_key(|t| (t.seq, t.id));
+    s.code_values.sort_by_key(|v| (v.code_type, v.seq, v.id));
+    let values: HashMap<u64, u64> = s.code_values.iter().map(|v| (v.id, v.code_type)).collect();
+    let Some(ta) = x.table("TASKACTV") else {
+        return;
+    };
+    let index: HashMap<u64, usize> = s
+        .activities
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id, i))
+        .collect();
+    for r in &ta.rows {
+        let (Some(task), Some(vid)) = (id(ta.get(r, "task_id")), id(ta.get(r, "actv_code_id")))
+        else {
+            continue;
+        };
+        if let (Some(&i), Some(&tid)) = (index.get(&task), values.get(&vid)) {
+            s.activities[i].codes.insert(tid, vid);
+        }
+    }
+}
+
+/// Make TASKACTV match the activities' code values (this project's
+/// activities only; rows for code types V6 didn't load are kept).
+fn write_codes(x: &mut XerFile, s: &Schedule) {
+    let want: Vec<(u64, u64, u64)> = s
+        .activities
+        .iter()
+        .flat_map(|a| a.codes.iter().map(move |(&t, &v)| (a.id, t, v)))
+        .collect();
+    if x.table("TASKACTV").is_none() {
+        if want.is_empty() {
+            return;
+        }
+        x.tables.push(Table::new(
+            "TASKACTV",
+            &["task_id", "actv_code_type_id", "actv_code_id", "proj_id"],
+        ));
+    }
+    let ours: HashSet<u64> = s.activities.iter().map(|a| a.id).collect();
+    let types: HashSet<u64> = s.code_types.iter().map(|t| t.id).collect();
+    let mut want_set: HashMap<(u64, u64), u64> =
+        want.iter().map(|&(a, t, v)| ((a, t), v)).collect();
+    let ta = x.table_mut("TASKACTV").expect("added above");
+    let mut keep = Vec::with_capacity(ta.rows.len());
+    for r in std::mem::take(&mut ta.rows) {
+        let task = id(ta.get(&r, "task_id"));
+        let tid = id(ta.get(&r, "actv_code_type_id"));
+        let vid = id(ta.get(&r, "actv_code_id"));
+        match (task, tid, vid) {
+            (Some(a), Some(t), Some(v)) if ours.contains(&a) && types.contains(&t) => {
+                // Keep the row only if it is still wanted, unchanged.
+                if want_set.get(&(a, t)) == Some(&v) {
+                    want_set.remove(&(a, t));
+                    keep.push(r);
+                }
+            }
+            _ => keep.push(r),
+        }
+    }
+    ta.rows = keep;
+    for &(a, t, v) in &want {
+        if want_set.remove(&(a, t)).is_some() {
+            let i = ta.rows.len();
+            ta.rows.push(vec![String::new(); ta.fields.len()]);
+            ta.set(i, "task_id", a.to_string());
+            ta.set(i, "actv_code_type_id", t.to_string());
+            ta.set(i, "actv_code_id", v.to_string());
+            ta.set(i, "proj_id", s.project.id.to_string());
+        }
+    }
 }
 
 fn resource_kind_code(k: ResourceKind) -> &'static str {
@@ -1097,6 +1211,7 @@ pub fn update_xer_structure(x: &mut XerFile, s: &Schedule) {
     sync_structure(x, s);
     write_task_fields(x, s);
     write_calendars(x, s);
+    write_codes(x, s);
 }
 
 /// Write edited calendars back (work week, hours per day, exceptions).
@@ -1489,9 +1604,60 @@ pub fn new_xer(s: &Schedule, r: Option<&ScheduleResult>) -> XerFile {
         ]);
     }
 
+    let mut atype = Table::new(
+        "ACTVTYPE",
+        &[
+            "actv_code_type_id",
+            "actv_short_len",
+            "seq_num",
+            "actv_code_type",
+            "proj_id",
+            "wbs_id",
+            "actv_code_type_scope",
+        ],
+    );
+    for t in &s.code_types {
+        atype.rows.push(vec![
+            t.id.to_string(),
+            "10".into(),
+            t.seq.to_string(),
+            t.name.clone(),
+            s.project.id.to_string(),
+            String::new(),
+            "AS_Project".into(),
+        ]);
+    }
+    let mut acode = Table::new(
+        "ACTVCODE",
+        &[
+            "actv_code_id",
+            "parent_actv_code_id",
+            "actv_code_type_id",
+            "actv_code_name",
+            "short_name",
+            "seq_num",
+            "color",
+        ],
+    );
+    for v in &s.code_values {
+        acode.rows.push(vec![
+            v.id.to_string(),
+            String::new(),
+            v.code_type.to_string(),
+            v.name.clone(),
+            v.short_name.clone(),
+            v.seq.to_string(),
+            String::new(),
+        ]);
+    }
+    let mut tables = vec![cal, proj, wbs, rsrc, rate];
+    if !s.code_types.is_empty() {
+        tables.extend([atype, acode]);
+    }
+    tables.extend([task, pred, trsrc]);
     let mut x = XerFile {
         header,
-        tables: vec![cal, proj, wbs, rsrc, rate, task, pred, trsrc],
+        tables,
         encoding: Encoding::Utf8,
         crlf: true,
     };

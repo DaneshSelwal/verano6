@@ -2,8 +2,8 @@
 
 use chrono::NaiveDate;
 use v6_core::{
-    Activity, ActivityKind, Assignment, Calendar, Constraint, ConstraintKind, Project, RelType,
-    Relationship, Resource, ResourceKind, Schedule, Status, Wbs,
+    Activity, ActivityKind, Assignment, Calendar, CodeType, CodeValue, Constraint, ConstraintKind,
+    Project, RelType, Relationship, Resource, ResourceKind, Schedule, Status, Wbs,
 };
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -207,6 +207,49 @@ pub fn sample_schedule() -> Schedule {
             resource,
             units_per_day,
         });
+    }
+
+    // Activity codes: who is responsible, and which floor the work is on.
+    s.code_types = vec![
+        CodeType {
+            id: 1,
+            name: "Responsibility".into(),
+            seq: 1,
+        },
+        CodeType {
+            id: 2,
+            name: "Floor".into(),
+            seq: 2,
+        },
+    ];
+    let values: [(u64, u64, &str, &str); 6] = [
+        (11, 1, "CL", "Client"),
+        (12, 1, "GC", "General contractor"),
+        (13, 1, "MEP", "Services subcontractor"),
+        (14, 1, "DES", "Design team"),
+        (21, 2, "L1", "Level 1"),
+        (22, 2, "L2", "Level 2"),
+    ];
+    for (i, (id, code_type, short, name)) in values.into_iter().enumerate() {
+        s.code_values.push(CodeValue {
+            id,
+            code_type,
+            short_name: short.into(),
+            name: name.into(),
+            seq: i as i64,
+        });
+    }
+    for a in &mut s.activities {
+        let who = match a.code.as_str() {
+            "M1000" | "D1010" | "M9000" => 11,
+            c if c.starts_with('D') => 14,
+            c if c.starts_with("M2") || c == "P1000" || c == "P1020" => 13,
+            _ => 12,
+        };
+        a.codes.insert(1, who);
+        if a.wbs.is_some_and(|w| (12..=14).contains(&w)) {
+            a.codes.insert(2, if a.id % 2 == 0 { 21 } else { 22 });
+        }
     }
     s
 }
