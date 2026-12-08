@@ -16,6 +16,35 @@ pub struct Calendar {
     /// Slot mode, for scheduling in parts of a day: dates passed to this
     /// calendar are then slots on a timeline (see [`Slots`]), not days.
     pub slots: Option<Slots>,
+    /// The hours of work on each day, from P6's calendar data. In slot mode
+    /// each day then works its own hours; otherwise every working day works
+    /// `slots.from..slots.to`.
+    pub work_times: Option<WorkTimes>,
+}
+
+/// When work happens on each day: a start hour and a number of hours.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorkTimes {
+    /// Start (hour of the day) and hours of work for each weekday,
+    /// Monday = 0. Non-working weekdays have 0 hours.
+    pub week: [(f64, f64); 7],
+    /// Working exceptions with their own hours (holidays stay in
+    /// `Calendar::exceptions` only).
+    pub days: BTreeMap<NaiveDate, (f64, f64)>,
+}
+
+impl WorkTimes {
+    /// The one start and length every working day shares, if they all do.
+    pub fn uniform(&self) -> Option<(f64, f64)> {
+        let mut it = self
+            .week
+            .iter()
+            .chain(self.days.values())
+            .filter(|w| w.1 > 0.0);
+        let first = *it.next()?;
+        it.all(|w| (w.0 - first.0).abs() < 1e-9 && (w.1 - first.1).abs() < 1e-9)
+            .then_some(first)
+    }
 }
 
 /// A timeline of equal slots (for example half hours): slot `k` of day `d`
@@ -45,6 +74,16 @@ impl Slots {
     }
 }
 
+/// Slots `from..to` for work starting at hour `start` and lasting `hours`.
+fn to_span(sl: Slots, (start, hours): (f64, f64)) -> (i64, i64) {
+    let per = sl.per_day as f64 / 24.0;
+    let from = ((start * per).round() as i64).clamp(0, sl.per_day);
+    (
+        from,
+        (from + (hours * per).round() as i64).clamp(from, sl.per_day),
+    )
+}
+
 /// Guard against calendars with no working days at all.
 const MAX_SCAN_DAYS: u32 = 366 * 50;
 
@@ -58,21 +97,215 @@ impl Calendar {
             hours_per_day: 8.0,
             exceptions: BTreeMap::new(),
             slots: None,
+            work_times: None,
         }
+    }
+
+    /// Drop `work_times` when they say no more than the defaults: every
+    /// working day works `hours_per_day` from 08:00 (or ending at midnight
+    /// for days over 16 hours).
+    pub fn simplify_work_times(&mut self) {
+        let default_start = if self.hours_per_day <= 16.0 {
+            8.0
+        } else {
+            24.0 - self.hours_per_day
+        };
+        if let Some(wt) = &self.work_times
+            && let Some((start, hours)) = wt.uniform()
+            && (start - default_start).abs() < 1e-9
+            && (hours - self.hours_per_day).abs() < 1e-9
+        {
+            self.work_times = None;
+        }
+    }
+
+    /// In slot mode, the working slots `from..to` of `day` (`from == to`
+    /// when it has none).
+    pub fn work_span(&self, day: NaiveDate) -> (i64, i64) {
+        let Some(sl) = self.slots else {
+            return (0, 0);
+        };
+        if !self.day_is_work(day) {
+            return (0, 0);
+        }
+        let Some(wt) = &self.work_times else {
+            return (sl.from, sl.to);
+        };
+        match wt.days.get(&day) {
+            Some(&w) => to_span(sl, w),
+            None => self.weekday_span(sl, wt, day.weekday().num_days_from_monday() as usize),
+        }
+    }
+
+    /// The working slots of a weekday that works (from `WorkTimes::week`).
+    fn weekday_span(&self, sl: Slots, wt: &WorkTimes, wd: usize) -> (i64, i64) {
+        let w = wt.week[wd];
+        // A working day without hours of its own: 08:00 for a normal day.
+        to_span(
+            sl,
+            if w.1 > 0.0 {
+                w
+            } else {
+                (8.0, self.hours_per_day)
+            },
+        )
+    }
+
+    /// Working slots in the whole days `[a, b)` (slot mode).
+    fn slots_in_days(&self, a: NaiveDate, b: NaiveDate) -> i64 {
+        if b <= a {
+            return 0;
+        }
+        let (Some(sl), Some(wt)) = (self.slots, &self.work_times) else {
+            let w = self.slots.map_or(1, |sl| sl.to - sl.from);
+            return self.day_between(a, b).max(0) * w;
+        };
+        let width = |d: NaiveDate| {
+            let (f, t) = self.work_span(d);
+            t - f
+        };
+        // Whole weeks from the weekly pattern, then the days that differ.
+        let week: [i64; 7] = std::array::from_fn(|wd| {
+            if self.work_week[wd] {
+                let (f, t) = self.weekday_span(sl, wt, wd);
+                t - f
+            } else {
+                0
+            }
+        });
+        let per_week: i64 = week.iter().sum();
+        let days = (b - a).num_days();
+        let first = a.weekday().num_days_from_monday() as i64;
+        let mut count = days / 7 * per_week;
+        for k in 0..days % 7 {
+            count += week[((first + k) % 7) as usize];
+        }
+        let differs = self.exceptions.range(a..b).map(|(d, _)| *d).chain(
+            wt.days
+                .range(a..b)
+                .map(|(d, _)| *d)
+                .filter(|d| !self.exceptions.contains_key(d)),
+        );
+        for d in differs {
+            count += width(d) - week[d.weekday().num_days_from_monday() as usize];
+        }
+        count
+    }
+
+    /// The day on which `n > 0` working slots counted from the start of
+    /// `start` run out, and the slots before that day.
+    fn slot_day_forward(&self, start: NaiveDate, n: i64) -> (NaiveDate, i64) {
+        let sl = self.slots.expect("slot mode");
+        if self.work_times.is_none() {
+            let w = (sl.to - sl.from).max(1);
+            let days = (n + w - 1) / w;
+            return (prev(self.day_add(start, days)), (days - 1) * w);
+        }
+        let mut hi = 8i64;
+        while self.slots_in_days(start, shift(start, hi)) < n {
+            if hi > 8 * crate::MAX_WORK_DAYS {
+                return (shift(start, hi), n);
+            }
+            hi *= 2;
+        }
+        let mut lo = 1i64;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.slots_in_days(start, shift(start, mid)) >= n {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let last = shift(start, lo - 1);
+        (last, self.slots_in_days(start, last))
+    }
+
+    /// The day on which `n > 0` working slots counted back from the start
+    /// of `end` run out, and the slots after that day (before `end`).
+    fn slot_day_backward(&self, end: NaiveDate, n: i64) -> (NaiveDate, i64) {
+        let sl = self.slots.expect("slot mode");
+        if self.work_times.is_none() {
+            let w = (sl.to - sl.from).max(1);
+            let days = (n + w - 1) / w;
+            return (self.day_add(end, -days), (days - 1) * w);
+        }
+        let mut hi = 8i64;
+        while self.slots_in_days(shift(end, -hi), end) < n {
+            if hi > 8 * crate::MAX_WORK_DAYS {
+                return (shift(end, -hi), n);
+            }
+            hi *= 2;
+        }
+        let mut lo = 1i64;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.slots_in_days(shift(end, -mid), end) >= n {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        let first = shift(end, -lo);
+        (first, self.slots_in_days(next(first), end))
     }
 
     pub fn is_work_day(&self, d: NaiveDate) -> bool {
         match self.slots {
             Some(sl) => {
                 let (day, k) = sl.split(d);
-                k >= sl.from && k < sl.to && self.day_is_work(day)
+                let (f, t) = self.work_span(day);
+                k >= f && k < t
             }
             None => self.day_is_work(d),
         }
     }
 
     fn has_any_work(&self) -> bool {
-        self.day_has_work() && self.slots.is_none_or(|s| s.to > s.from)
+        if !self.day_has_work() {
+            return false;
+        }
+        match (self.slots, &self.work_times) {
+            (None, _) => true,
+            (Some(sl), None) => sl.to > sl.from,
+            (Some(sl), Some(wt)) => {
+                (0..7).any(|wd| {
+                    self.work_week[wd] && {
+                        let (f, t) = self.weekday_span(sl, wt, wd);
+                        t > f
+                    }
+                }) || wt.days.values().any(|&w| {
+                    let (f, t) = to_span(sl, w);
+                    t > f
+                })
+            }
+        }
+    }
+
+    /// The next working day after `day` (slot mode), if any within reach.
+    fn next_work_day(&self, day: NaiveDate) -> NaiveDate {
+        let mut d = self.day_snap_start(next(day));
+        for _ in 0..MAX_SCAN_DAYS {
+            let (f, t) = self.work_span(d);
+            if t > f {
+                break;
+            }
+            d = self.day_snap_start(next(d));
+        }
+        d
+    }
+
+    /// The last working day before `day` (slot mode).
+    fn prev_work_day(&self, day: NaiveDate) -> NaiveDate {
+        let mut d = prev(self.day_snap_finish(day));
+        for _ in 0..MAX_SCAN_DAYS {
+            let (f, t) = self.work_span(d);
+            if t > f {
+                break;
+            }
+            d = prev(self.day_snap_finish(d));
+        }
+        d
     }
 
     /// First working time at or after `t`.
@@ -84,10 +317,12 @@ impl Calendar {
             return t;
         }
         let (day, k) = sl.split(t);
-        if k < sl.to && self.day_is_work(day) {
-            return sl.join(day, k.max(sl.from));
+        let (f, e) = self.work_span(day);
+        if k < e && f < e {
+            return sl.join(day, k.max(f));
         }
-        sl.join(self.day_snap_start(next(day)), sl.from)
+        let d = self.next_work_day(day);
+        sl.join(d, self.work_span(d).0)
     }
 
     /// Latest exclusive finish at or before `t` (just after working time).
@@ -99,10 +334,12 @@ impl Calendar {
             return t;
         }
         let (day, k) = sl.split(t);
-        if k > sl.from && self.day_is_work(day) {
-            return sl.join(day, k.min(sl.to));
+        let (f, e) = self.work_span(day);
+        if k > f && f < e {
+            return sl.join(day, k.min(e));
         }
-        sl.join(prev(self.day_snap_finish(day)), sl.to)
+        let d = self.prev_work_day(day);
+        sl.join(d, self.work_span(d).1)
     }
 
     /// Move `n` units of work (days, or slots in slot mode) forward (n > 0)
@@ -116,37 +353,29 @@ impl Calendar {
         if n == 0 || !self.has_any_work() {
             return t;
         }
-        let w = sl.to - sl.from;
-        let n = n.clamp(-4 * crate::MAX_WORK_DAYS * w, 4 * crate::MAX_WORK_DAYS * w);
+        let n = n.clamp(
+            -4 * crate::MAX_WORK_DAYS * sl.per_day,
+            4 * crate::MAX_WORK_DAYS * sl.per_day,
+        );
         let (day, k) = sl.split(t);
-        let workday = self.day_is_work(day);
+        let (f, e) = self.work_span(day);
         if n > 0 {
-            let here = if workday {
-                (sl.to - k.max(sl.from)).max(0)
-            } else {
-                0
-            };
+            let here = if f < e { (e - k.max(f)).max(0) } else { 0 };
             if n <= here {
-                return sl.join(day, k.max(sl.from) + n);
+                return sl.join(day, k.max(f) + n);
             }
             let rest = n - here;
-            let days = (rest + w - 1) / w; // whole or part days still needed
-            let last = prev(self.day_add(next(day), days));
-            sl.join(last, sl.from + rest - (days - 1) * w)
+            let (last, before) = self.slot_day_forward(next(day), rest);
+            sl.join(last, self.work_span(last).0 + rest - before)
         } else {
             let m = -n;
-            let here = if workday {
-                (k.min(sl.to) - sl.from).max(0)
-            } else {
-                0
-            };
+            let here = if f < e { (k.min(e) - f).max(0) } else { 0 };
             if m <= here {
-                return sl.join(day, k.min(sl.to) - m);
+                return sl.join(day, k.min(e) - m);
             }
             let rest = m - here;
-            let days = (rest + w - 1) / w;
-            let first = self.day_add(day, -days);
-            sl.join(first, sl.to - (rest - (days - 1) * w))
+            let (first, after) = self.slot_day_backward(day, rest);
+            sl.join(first, self.work_span(first).1 - (rest - after))
         }
     }
 
@@ -161,18 +390,13 @@ impl Calendar {
         let (da, ka) = sl.split(a);
         let (db, kb) = sl.split(b);
         let part = |day: NaiveDate, lo: i64, hi: i64| {
-            if self.day_is_work(day) {
-                (hi.min(sl.to) - lo.max(sl.from)).max(0)
-            } else {
-                0
-            }
+            let (f, e) = self.work_span(day);
+            (hi.min(e) - lo.max(f)).max(0)
         };
         if da == db {
             return part(da, ka, kb);
         }
-        part(da, ka, sl.per_day)
-            + self.day_between(next(da), db).max(0) * (sl.to - sl.from)
-            + part(db, 0, kb)
+        part(da, ka, sl.per_day) + self.slots_in_days(next(da), db) + part(db, 0, kb)
     }
 
     /// Inclusive date for an exclusive finish instant: the last working day
@@ -540,6 +764,25 @@ mod tests {
                 to: from + 1 + rnd(48 - from as u64) as i64,
             };
             c.slots = Some(sl);
+            // Half the calendars have their own hours per weekday and on
+            // some working exceptions (as P6 calendars can).
+            if rnd(2) == 0 {
+                let mut wt = WorkTimes::default();
+                for wd in 0..7 {
+                    if c.work_week[wd] {
+                        wt.week[wd] = (rnd(16) as f64 * 0.5, 0.5 + rnd(30) as f64 * 0.5);
+                    }
+                }
+                let work_days: Vec<NaiveDate> =
+                    c.exceptions.iter().filter(|e| *e.1).map(|e| *e.0).collect();
+                for day in work_days {
+                    if rnd(2) == 0 {
+                        wt.days
+                            .insert(day, (rnd(20) as f64 * 0.5, 0.5 + rnd(16) as f64 * 0.5));
+                    }
+                }
+                c.work_times = Some(wt);
+            }
             let at = |rnd: &mut dyn FnMut(u64) -> u64| {
                 sl.join(
                     base + chrono::Duration::days(rnd(200) as i64),
@@ -552,7 +795,8 @@ mod tests {
                 assert_eq!(
                     c.add_work_days(t, n),
                     slow_add(&c, t, n),
-                    "{t:?} {n} {sl:?}"
+                    "{t:?} {n} {sl:?} {:?}",
+                    c.work_times
                 );
                 let u = at(&mut rnd);
                 assert_eq!(c.work_days_between(t, u), slow_between(&c, t, u));

@@ -236,7 +236,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 
 ## Known limits and roadmap
 
-- **Time units:** scheduling works in half hours, with each calendar's working hours assumed to start at 08:00 (P6's own start and end times within the day aren't read). Dates are shown without times.
+- **Time units:** scheduling works in half hours. Each day's working hours come from P6's calendar (start time and length per weekday and per exception); a lunch break is counted as part of one block, which can move a time of day but not a date. Dates are shown without times.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
 - **Links between projects:** external (cross-project) links are not supported.
 - **Resource details:** resource-dependent activities work on their first resource's calendar; each assignment's own calendar, driving/non-driving flags, curves and time-varying limits are not used.

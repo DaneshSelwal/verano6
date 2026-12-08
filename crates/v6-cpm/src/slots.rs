@@ -35,6 +35,18 @@ fn width_of(c: &Calendar) -> i64 {
 }
 
 fn slots_for(c: &Calendar) -> Slots {
+    // P6's own hours when every working day shares them.
+    if let Some((start, hours)) = c.work_times.as_ref().and_then(|t| t.uniform()) {
+        let per = PER_DAY as f64 / 24.0;
+        let from = ((start * per).round() as i64).clamp(0, PER_DAY - 1);
+        let to = (from + (hours * per).round() as i64).clamp(from + 1, PER_DAY);
+        return Slots {
+            epoch: epoch(),
+            per_day: PER_DAY,
+            from,
+            to,
+        };
+    }
     let w = width_of(c);
     // Working time from 08:00 when the day is short enough, as in P6's
     // standard calendars; otherwise ending at midnight.
@@ -88,6 +100,11 @@ pub(crate) fn to_slots(s: &Schedule) -> (Schedule, Ctx) {
     }
     for c in &mut v.calendars {
         c.slots = Some(slots_for(c));
+        // Uniform hours are fully described by `slots`; the per-day path
+        // is only for calendars whose days differ.
+        if c.work_times.as_ref().is_some_and(|t| t.uniform().is_some()) {
+            c.work_times = None;
+        }
     }
     v.project.data_date = at(s.project.data_date);
     v.project.must_finish_by = s.project.must_finish_by.map(at_end);
@@ -96,13 +113,31 @@ pub(crate) fn to_slots(s: &Schedule) -> (Schedule, Ctx) {
     let mut width = HashMap::with_capacity(s.activities.len());
     // Durations are hours on the activity's own calendar (as P6 stores
     // them), worked on the calendar it is scheduled on.
-    let sched = s.scheduling_calendars();
-    for ((a, src), cal) in v.activities.iter_mut().zip(&s.activities).zip(sched) {
+    // Each activity's scheduling calendar, by position in `v.calendars`.
+    let sched: Vec<usize> = v
+        .scheduling_calendars()
+        .into_iter()
+        .map(|c| {
+            v.calendars
+                .iter()
+                .position(|k| std::ptr::eq(k, c))
+                .unwrap_or(0)
+        })
+        .collect();
+    let cals = &v.calendars;
+    for ((a, src), &ci) in v.activities.iter_mut().zip(&s.activities).zip(&sched) {
+        let cal = &cals[ci];
         let w = width_for(src);
         width.insert(a.id, w);
-        let from = slots_for(cal).from;
         // A start date means the start of work that day.
-        let at_work = |d: NaiveDate| if d < e { d } else { sl.join(d, from) };
+        let at_work = |d: NaiveDate| {
+            if d < e {
+                d
+            } else {
+                let (from, to) = cal.work_span(d);
+                sl.join(d, if to > from { from } else { 0 })
+            }
+        };
         let (orig, rem) = match s.exact_duration_hours(src) {
             Some((o, r)) => ((o * 2.0).round() as i64, (r * 2.0).round() as i64),
             None => {

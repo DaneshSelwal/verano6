@@ -7,9 +7,13 @@
 //! - `Exceptions`: children with params `d|<serial>`, a day count from
 //!   1899-12-30. With work periods it is an extra working day, otherwise a
 //!   holiday.
+//!
+//! Work periods give each day's hours: the first start and the total
+//! length, kept in `Calendar::work_times`.
 
 use chrono::{Days, NaiveDate};
 use v6_core::Calendar;
+use v6_core::calendar::WorkTimes;
 
 #[derive(Debug, Default)]
 struct Node {
@@ -92,6 +96,40 @@ fn has_work(n: &Node) -> bool {
         .any(|c| c.params.contains("s|") || has_work(c))
 }
 
+/// An `HH:MM` time as hours.
+fn hour(t: &str) -> Option<f64> {
+    let (h, m) = t.trim().split_once(':')?;
+    let (h, m) = (h.trim().parse::<f64>().ok()?, m.trim().parse::<f64>().ok()?);
+    ((0.0..=24.0).contains(&h) && (0.0..60.0).contains(&m)).then_some(h + m / 60.0)
+}
+
+/// A day's work: the earliest start and the total hours of its periods
+/// (`s|08:00|f|12:00`), or `None` when it has none.
+fn work_of(n: &Node) -> Option<(f64, f64)> {
+    let mut first: Option<f64> = None;
+    let mut total = 0.0;
+    let mut stack = vec![n];
+    while let Some(n) = stack.pop() {
+        stack.extend(n.children.iter());
+        let parts: Vec<&str> = n.params.split('|').collect();
+        let get = |key: &str| {
+            parts
+                .iter()
+                .position(|p| p.trim() == key)
+                .and_then(|i| parts.get(i + 1))
+                .and_then(|v| hour(v))
+        };
+        let (Some(s), Some(f)) = (get("s"), get("f")) else {
+            continue;
+        };
+        // A finish at or before the start runs to midnight or past it.
+        let len = if f > s { f - s } else { f + 24.0 - s };
+        first = Some(first.map_or(s, |x: f64| x.min(s)));
+        total += len.min(24.0);
+    }
+    first.map(|s| (s, total.min(24.0)))
+}
+
 /// Apply `clndr_data` to `cal`. Returns false (leaving the defaults) if the
 /// data cannot be read.
 pub fn apply_clndr_data(cal: &mut Calendar, data: &str) -> bool {
@@ -104,11 +142,18 @@ pub fn apply_clndr_data(cal: &mut Calendar, data: &str) -> bool {
         return false;
     };
     let mut week = [false; 7];
+    let mut times = WorkTimes::default();
+    let mut timed = false;
     let mut seen = false;
     for day in &days.children {
         if let Ok(n @ 1..=7) = day.name.parse::<usize>() {
             // 1 = Sunday … 7 = Saturday → Monday-based index.
-            week[(n + 5) % 7] = has_work(day);
+            let wd = (n + 5) % 7;
+            week[wd] = has_work(day);
+            if let Some(w) = work_of(day).filter(|w| w.1 > 0.0) {
+                times.week[wd] = w;
+                timed = true;
+            }
             seen = true;
         }
     }
@@ -128,10 +173,27 @@ pub fn apply_clndr_data(cal: &mut Calendar, data: &str) -> bool {
             };
             if let Some(date) = epoch.checked_add_days(Days::new(serial)) {
                 cal.exceptions.insert(date, has_work(e));
+                if let Some(w) = work_of(e).filter(|w| w.1 > 0.0) {
+                    times.days.insert(date, w);
+                }
             }
         }
     }
+    // Times only where every working weekday has them.
+    if timed && (0..7).all(|wd| !cal.work_week[wd] || times.week[wd].1 > 0.0) {
+        cal.work_times = Some(times);
+        cal.simplify_work_times();
+    }
     true
+}
+
+/// A work period as `clndr_data` text.
+fn period(i: usize, (start, hours): (f64, f64)) -> String {
+    let hm = |t: f64| {
+        let m = (t * 60.0).round() as i64;
+        format!("{:02}:{:02}", m / 60 % 24, m % 60)
+    };
+    format!("(0||{i}(s|{}|f|{})())", hm(start), hm(start + hours))
 }
 
 /// Write a calendar back out as `clndr_data` (8-hour days as 8:00–12:00,
@@ -149,22 +211,30 @@ pub fn to_clndr_data(cal: &Calendar) -> String {
         };
         format!("(0||0(s|{}|f|{})())", hm(start), hm(start + h))
     };
+    let wt = cal.work_times.as_ref();
     let mut days = String::new();
     for n in 1..=7usize {
-        let w = cal.work_week[(n + 5) % 7];
-        days.push_str(&format!(
-            "(0||{n}()({})) ",
-            if w { work.as_str() } else { "" }
-        ));
+        let wd = (n + 5) % 7;
+        let w = cal.work_week[wd];
+        let own = wt.map(|t| t.week[wd]).filter(|w| w.1 > 0.0);
+        let text = match (w, own) {
+            (false, _) => String::new(),
+            (true, Some(t)) => period(0, t),
+            (true, None) => work.clone(),
+        };
+        days.push_str(&format!("(0||{n}()({text})) "));
     }
     let epoch = NaiveDate::from_ymd_opt(1899, 12, 30).expect("valid epoch");
     let mut ex = String::new();
     for (i, (date, &w)) in cal.exceptions.iter().enumerate() {
         let serial = (*date - epoch).num_days();
-        ex.push_str(&format!(
-            "(0||{i}(d|{serial})({})) ",
-            if w { work.as_str() } else { "" }
-        ));
+        let own = wt.and_then(|t| t.days.get(date)).copied();
+        let text = match (w, own) {
+            (false, _) => String::new(),
+            (true, Some(t)) => period(0, t),
+            (true, None) => work.clone(),
+        };
+        ex.push_str(&format!("(0||{i}(d|{serial})({text})) "));
     }
     format!(
         "(0||CalendarData()((0||DaysOfWeek()({days}))(0||VIEW(ShowTotal|Y)())(0||Exceptions()({ex}))))"

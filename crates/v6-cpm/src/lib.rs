@@ -302,6 +302,7 @@ pub(crate) fn run(
             to: sl.per_day,
             ..sl
         }),
+        work_times: None,
     };
     let lag_cal = |p: usize, q: usize| -> &Calendar {
         match opts.lag_calendar {

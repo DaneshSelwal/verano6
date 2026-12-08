@@ -70,6 +70,7 @@ pub const TOPICS: &[Topic] = &[
             "• Project → Calendars… edits each calendar's name, work week, hours per day, holidays and extra work days.",
             "• Change an activity's calendar in its details.",
             "• Calendars you don't change keep P6's exact data when you save.",
+            "• Work hours come from P6: each weekday (and each worked exception) can have its own start and length, such as 07:00–17:00 Monday to Thursday. Changing the work week or hours per day replaces them with one block from 08:00.",
         ],
     },
     Topic {

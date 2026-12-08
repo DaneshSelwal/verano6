@@ -1305,6 +1305,7 @@ fn write_calendars(x: &mut XerFile, s: &Schedule) {
         if old.work_week != cal.work_week
             || old.exceptions != cal.exceptions
             || old.hours_per_day != cal.hours_per_day
+            || old.work_times != cal.work_times
         {
             ct.set(i, "clndr_data", to_clndr_data(cal));
         }

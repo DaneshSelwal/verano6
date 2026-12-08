@@ -62,24 +62,23 @@ fn each_work_unit(
     let dur = dur.clamp(0, v6_core::MAX_WORK_DAYS * units_per_day(cal));
     if let Some(sl) = cal.slots {
         // A day at a time, visiting only its working slots.
-        let (mut day, k0) = sl.split(start);
-        let mut k = k0.max(sl.from);
+        let (mut day, mut k) = sl.split(start);
         let mut done = 0;
         for _ in 0..366 * 50 {
             if done >= dur {
                 break;
             }
-            if k < sl.to && cal.is_work_day(sl.join(day, sl.from)) {
-                while k < sl.to && done < dur {
-                    if !f(sl.join(day, k)) {
-                        return false;
-                    }
-                    k += 1;
-                    done += 1;
+            let (from, to) = cal.work_span(day);
+            k = k.max(from);
+            while k < to && done < dur {
+                if !f(sl.join(day, k)) {
+                    return false;
                 }
+                k += 1;
+                done += 1;
             }
             day = next(day);
-            k = sl.from;
+            k = 0;
         }
         return true;
     }
@@ -212,7 +211,13 @@ pub fn level(s: &Schedule, opts: &LevelOptions) -> Result<(ScheduleResult, Level
 
 /// Work units per day of a calendar: 1 for days, or its slots per day.
 fn units_per_day(cal: &Calendar) -> i64 {
-    cal.slots.map_or(1, |sl| (sl.to - sl.from).max(1))
+    match (cal.slots, &cal.work_times) {
+        (None, _) => 1,
+        (Some(sl), None) => (sl.to - sl.from).max(1),
+        (Some(sl), Some(_)) => {
+            ((cal.hours_per_day * sl.per_day as f64 / 24.0).round() as i64).max(1)
+        }
+    }
 }
 
 /// Level `s` (on its own timeline, days or slots) from its unleveled result

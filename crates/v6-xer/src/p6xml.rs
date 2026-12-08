@@ -111,6 +111,31 @@ fn has_work(day: &Element) -> bool {
     any_work(day)
 }
 
+/// A day's work from its `WorkTime` periods: the first start and the total
+/// hours. P6 writes period ends as 15:59 for 16:00.
+fn work_time(day: &Element) -> Option<(f64, f64)> {
+    let hour = |t: &str| {
+        let mut it = t.trim().split(':').map(|p| p.parse::<f64>().ok());
+        let (h, m) = (it.next()??, it.next().flatten().unwrap_or(0.0));
+        let m = if m >= 59.0 { 60.0 } else { m };
+        (0.0..=24.0).contains(&h).then_some(h + m / 60.0)
+    };
+    let mut first: Option<f64> = None;
+    let mut total = 0.0;
+    for w in day.all("WorkTime") {
+        let (Some(s), Some(f)) = (
+            w.get("Start").and_then(hour),
+            w.get("Finish").and_then(hour),
+        ) else {
+            continue;
+        };
+        let len = if f > s { f - s } else { f + 24.0 - s };
+        first = Some(first.map_or(s, |x: f64| x.min(s)));
+        total += len.min(24.0);
+    }
+    first.map(|s| (s, total.min(24.0))).filter(|w| w.1 > 0.0)
+}
+
 fn weekday_index(name: &str) -> Option<usize> {
     Some(match name {
         "Monday" => 0,
@@ -134,12 +159,16 @@ fn calendar(e: &Element, cid: u64) -> Calendar {
     {
         c.hours_per_day = h;
     }
+    let mut times = v6_core::calendar::WorkTimes::default();
     if let Some(week) = e.child("StandardWorkWeek") {
         let mut days = [false; 7];
         let mut seen = false;
         for d in week.all("StandardWorkHours") {
             if let Some(i) = d.get("DayOfWeek").and_then(weekday_index) {
                 days[i] = has_work(d);
+                if let Some(w) = work_time(d) {
+                    times.week[i] = w;
+                }
                 seen = true;
             }
         }
@@ -162,14 +191,24 @@ fn calendar(e: &Element, cid: u64) -> Calendar {
                 .filter(|e| *e >= d && (*e - d).num_days() < 3660)
                 .unwrap_or(d);
             let work = has_work(h);
+            let hours = work_time(h);
             let mut day = d;
             while day <= end {
                 c.exceptions.insert(day, work);
+                if let (true, Some(w)) = (work, hours) {
+                    times.days.insert(day, w);
+                }
                 day = day
                     .checked_add_days(Days::new(1))
                     .unwrap_or(end + Days::new(1));
             }
         }
+    }
+    if (0..7).all(|i| !c.work_week[i] || times.week[i].1 > 0.0)
+        && times.week.iter().any(|w| w.1 > 0.0)
+    {
+        c.work_times = Some(times);
+        c.simplify_work_times();
     }
     c
 }

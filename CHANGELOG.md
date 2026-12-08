@@ -13,6 +13,7 @@
 - P6 XML import (all projects in the file: calendars, WBS, activities, links, constraints, resources, codes). Saving writes a new XER; the XML is never overwritten.
 - Group by WBS, activity code, float path or nothing; sort by start, finish, float, ID, name or duration.
 - Part-day durations can be typed in the details pane (such as 1.5 d) and are saved to the XER in hours. Remaining durations of activities in progress are now saved too.
+- P6 calendar work times: each weekday's and each exception's hours (for example 07:00–17:00 Monday to Thursday, or a Saturday morning) are read from XER and P6 XML and scheduled exactly. Editing the work week or hours in the Calendars window replaces them with one block from 08:00.
 - Resource calendars: resource-dependent activities are scheduled, counted and leveled on their resource's calendar (RSRC clndr_id is read and saved).
 - Multiple float paths (by total or free float, up to N paths, ending at any activity), read from and saved to the XER's schedule options and TASK float path fields.
 - Scheduling now works in half hours, as P6 works in hours. Part-day durations and lags keep P6's exact hours and show as decimals (1.5d); unlinked milestones sit at the start or end of the day as in P6; negative lags no longer lose a day to rounding. All 12 training projects now match P6, up from 9.

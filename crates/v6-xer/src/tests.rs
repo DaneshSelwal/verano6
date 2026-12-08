@@ -548,6 +548,7 @@ fn edited_calendars_reach_the_xer() {
     let c = &mut s.calendars[0];
     c.work_week[5] = true; // Saturdays
     c.hours_per_day = 10.0;
+    c.work_times = None; // as the Calendars window does on such edits
     c.name = "Six-day".into();
     let hol = NaiveDate::from_ymd_opt(2026, 2, 16).unwrap();
     c.exceptions.insert(hol, false);
@@ -719,4 +720,47 @@ fn typed_part_day_durations_are_saved_in_hours() {
     // Back to whole days: the exact hours go.
     let (whole, exact) = v6_core::split_days(3.0, hpd);
     assert_eq!((whole, exact), (3, None));
+}
+
+#[test]
+fn p6_work_times_set_each_days_hours() {
+    // Mon–Thu 07:00–17:00 with an hour for lunch (9 h), Fridays off, and a
+    // Saturday morning worked (08:00–12:00). Durations count 8 h days.
+    let day = "(0||0(s|07:00|f|12:00)())(0||1(s|13:00|f|17:00)())";
+    let data = format!(
+        "(0||CalendarData()((0||DaysOfWeek()((0||1()())(0||2()({day}))(0||3()({day}))\
+         (0||4()({day}))(0||5()({day}))(0||6()())(0||7()())))\
+         (0||Exceptions()((0||0(d|46088)((0||0(s|08:00|f|12:00)())))))))"
+    );
+    let xer = format!(
+        "ERMHDR\t20.12\n\
+%T\tCALENDAR\n%F\tclndr_id\tclndr_name\tday_hr_cnt\tclndr_data\n%R\t1\tLong days\t8\t{data}\n\
+%T\tPROJECT\n%F\tproj_id\tproj_short_name\tlast_recalc_date\tclndr_id\n%R\t1\tP\t2026-03-02 08:00\t1\n\
+%T\tTASK\n%F\ttask_id\tproj_id\tclndr_id\ttask_code\ttask_name\ttarget_drtn_hr_cnt\tremain_drtn_hr_cnt\n\
+%R\t10\t1\t1\tA\tA\t36\t36\n%R\t11\t1\t1\tB\tB\t40\t40\n%R\t12\t1\t1\tC\tC\t41\t41\n%E\n"
+    );
+    let x = XerFile::parse(xer.as_bytes()).unwrap();
+    let s = load_schedule(&x).unwrap();
+    let wt = s.calendars[0].work_times.as_ref().expect("work times read");
+    assert_eq!(wt.week[0], (7.0, 9.0));
+    assert_eq!(wt.week[4], (0.0, 0.0));
+    let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+    assert_eq!(wt.days.get(&d(3, 7)), Some(&(8.0, 4.0)));
+    let r = v6_cpm::schedule(&s).unwrap();
+    // 36 h is four long days: done on Thursday (not the next Monday).
+    assert_eq!(r.activities[&10].finish, d(3, 5));
+    // 40 h needs Saturday morning as well.
+    assert_eq!(r.activities[&11].finish, d(3, 7));
+    // 41 h runs into Monday.
+    assert_eq!(r.activities[&12].finish, d(3, 9));
+
+    // Unchanged calendars keep P6's data on save; new files keep the hours.
+    let mut y = x.clone();
+    update_xer_structure(&mut y, &s);
+    assert_eq!(
+        x.table("CALENDAR").unwrap().rows,
+        y.table("CALENDAR").unwrap().rows
+    );
+    let back = load_schedule(&XerFile::parse(&new_xer(&s, None).to_bytes()).unwrap()).unwrap();
+    assert_eq!(back.calendars[0].work_times, s.calendars[0].work_times);
 }

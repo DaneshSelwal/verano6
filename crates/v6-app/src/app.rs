@@ -2088,19 +2088,62 @@ impl V6App {
                                 .iter()
                                 .enumerate()
                             {
-                                changed |= ui.checkbox(&mut cal.work_week[i], *d).changed();
+                                if ui.checkbox(&mut cal.work_week[i], *d).changed() {
+                                    // P6's own day-by-day hours no longer fit.
+                                    cal.work_times = None;
+                                    changed = true;
+                                }
                             }
                         });
                         ui.end_row();
                         ui.label("Hours per day");
-                        changed |= ui
+                        if ui
                             .add(
                                 egui::DragValue::new(&mut cal.hours_per_day)
                                     .range(0.5..=24.0)
                                     .speed(0.25)
                                     .suffix(" h"),
                             )
-                            .changed();
+                            .changed()
+                        {
+                            cal.work_times = None;
+                            changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Work hours");
+                        match &cal.work_times {
+                            Some(wt) => {
+                                let hm = |t: f64| {
+                                    let m = (t * 60.0).round() as i64;
+                                    format!("{:02}:{:02}", m / 60 % 24, m % 60)
+                                };
+                                let text = (0..7)
+                                    .filter(|&i| cal.work_week[i])
+                                    .map(|i| {
+                                        let (st, h) = wt.week[i];
+                                        format!(
+                                            "{} {}–{}",
+                                            v6_core::Calendar::weekday_name(i),
+                                            hm(st),
+                                            hm(st + h)
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(text).on_hover_text(
+                                    "From P6. Changing the work week or hours per day replaces them with one block from 08:00.",
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} h from 08:00",
+                                        crate::doc::days_text(cal.hours_per_day)
+                                    ))
+                                    .weak(),
+                                );
+                            }
+                        }
                         ui.end_row();
                     });
                 ui.separator();

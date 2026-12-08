@@ -8,15 +8,15 @@
     <StandardWorkWeek>
       <StandardWorkHours><DayOfWeek>Sunday</DayOfWeek><WorkTime/></StandardWorkHours>
       <StandardWorkHours><DayOfWeek>Monday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
-      <StandardWorkHours><DayOfWeek>Tuesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
-      <StandardWorkHours><DayOfWeek>Wednesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
-      <StandardWorkHours><DayOfWeek>Thursday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
-      <StandardWorkHours><DayOfWeek>Friday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Tuesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Wednesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Thursday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Friday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
       <StandardWorkHours><DayOfWeek>Saturday</DayOfWeek><WorkTime/></StandardWorkHours>
     </StandardWorkWeek>
     <HolidayExceptions>
       <HolidayOrException><Date>2026-03-04T00:00:00</Date><WorkTime/></HolidayOrException>
-      <HolidayOrException><Date>2026-03-07T00:00:00</Date><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></HolidayOrException>
+      <HolidayOrException><Date>2026-03-07T00:00:00</Date><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></HolidayOrException>
     </HolidayExceptions>
   </Calendar>
   <Resource>

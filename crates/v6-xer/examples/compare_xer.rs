@@ -16,7 +16,8 @@ fn main() {
         .next()
         .expect("usage: compare_xer file.xer [n] [--level]");
     let show: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(5);
-    let x = XerFile::parse(&std::fs::read(&path).expect("read")).expect("parse");
+    // XER or P6 XML.
+    let x = v6_xer::read_schedule_file(&std::fs::read(&path).expect("read")).expect("parse");
     for (pid, name, n) in project_list(&x) {
         if n == 0 {
             continue;
