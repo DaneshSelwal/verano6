@@ -1,14 +1,17 @@
 //! Scheduling in parts of a day.
 //!
-//! When a schedule has part-day durations or lags (from P6's hours), it is
-//! copied onto a timeline of half-hour slots and scheduled by the same CPM
-//! passes: every calendar switches to slot mode (see
-//! [`v6_core::calendar::Slots`]), durations and lags become slots, and dates
-//! become slot positions. The results are mapped back to dates and working
-//! days. Whole-day schedules never come here, so their results don't change.
+//! Schedules are copied onto a timeline of half-hour slots and scheduled by
+//! the CPM passes there, as P6 schedules in hours: every calendar switches
+//! to slot mode (see [`v6_core::calendar::Slots`]), durations and lags
+//! become slots (exact hours where P6 gave part days), and dates become
+//! slot positions. The results are mapped back to dates and working days.
+//!
+//! Working in time rather than whole days matters at day boundaries: a
+//! start milestone can sit at the end of a day, a finish milestone at its
+//! start, and negative lags don't lose a day to rounding.
 
 use crate::{ActivityResult, ScheduleResult, Warning};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use std::collections::HashMap;
 use v6_core::calendar::{Slots, next};
 use v6_core::{ActivityId, Calendar, CriticalBy, LagCalendar, Schedule};
@@ -44,16 +47,26 @@ fn slots_for(c: &Calendar) -> Slots {
     }
 }
 
-/// Does this schedule have part-day values that still apply?
-pub(crate) fn needed(s: &Schedule) -> bool {
-    !s.hours.is_empty()
-        && (s
-            .activities
+/// Can the schedule go on the slot timeline? Its dates must fit it (from
+/// 1900 to about 7000, far beyond any real project); otherwise it is
+/// scheduled in whole days.
+pub(crate) fn fits(s: &Schedule) -> bool {
+    let ok = |d: &NaiveDate| (1900..=5000).contains(&d.year());
+    ok(&s.project.data_date)
+        && s.project.must_finish_by.iter().all(ok)
+        && s.activities.iter().all(|a| {
+            [
+                a.actual_start,
+                a.actual_finish,
+                a.expected_finish,
+                a.suspend,
+                a.resume,
+            ]
             .iter()
-            .any(|a| s.exact_duration_hours(a).is_some())
-            || s.relationships
-                .iter()
-                .any(|r| s.exact_lag_hours(r).is_some()))
+            .flatten()
+            .all(ok)
+                && a.constraints.iter().filter_map(|c| c.date.as_ref()).all(ok)
+        })
 }
 
 /// Copy `s` onto the slot timeline.
@@ -84,9 +97,15 @@ pub(crate) fn to_slots(s: &Schedule) -> (Schedule, Ctx) {
     for (a, src) in v.activities.iter_mut().zip(&s.activities) {
         let w = width_for(src);
         width.insert(a.id, w);
+        let from = slots_for(s.calendar_for(src)).from;
+        // A start date means the start of work that day.
+        let at_work = |d: NaiveDate| if d < e { d } else { sl.join(d, from) };
         let (orig, rem) = match s.exact_duration_hours(src) {
             Some((o, r)) => ((o * 2.0).round() as i64, (r * 2.0).round() as i64),
-            None => (src.duration_days * w, src.remaining_days * w),
+            None => {
+                let days = |d: i64| d.clamp(0, v6_core::MAX_WORK_DAYS) * w;
+                (days(src.duration_days), days(src.remaining_days))
+            }
         };
         a.duration_days = orig.max(0);
         a.remaining_days = rem.max(0);
@@ -96,9 +115,13 @@ pub(crate) fn to_slots(s: &Schedule) -> (Schedule, Ctx) {
         a.suspend = src.suspend.map(at);
         a.resume = src.resume.map(at);
         for c in &mut a.constraints {
-            c.date = c
-                .date
-                .map(|d| if c.kind.is_finish() { at_end(d) } else { at(d) });
+            c.date = c.date.map(|d| {
+                if c.kind.is_finish() {
+                    at_end(d)
+                } else {
+                    at_work(d)
+                }
+            });
         }
     }
     let project_w = width_of(s.default_calendar());

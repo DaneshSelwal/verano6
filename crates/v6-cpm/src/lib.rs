@@ -94,8 +94,16 @@ impl ScheduleResult {
     }
 }
 
-/// Latest working-day start at or before `t`.
+/// Latest working-day start at or before `t`. In slot mode the end of a
+/// working day also counts, as P6 places a start milestone there.
 fn snap_start_back(cal: &Calendar, t: NaiveDate) -> NaiveDate {
+    if cal.slots.is_some() {
+        return if cal.is_work_day(t) {
+            t
+        } else {
+            cal.snap_finish(t)
+        };
+    }
     let mut d = t;
     for _ in 0..366 * 50 {
         if cal.is_work_day(d) {
@@ -108,6 +116,20 @@ fn snap_start_back(cal: &Calendar, t: NaiveDate) -> NaiveDate {
 
 /// Earliest exclusive finish at or after `t`.
 fn snap_finish_forward(cal: &Calendar, t: NaiveDate) -> NaiveDate {
+    if let Some(sl) = cal.slots {
+        if cal.is_work_day(prev(t)) {
+            return t;
+        }
+        let (day, k) = sl.split(t);
+        // The start of a day, before work begins, is the end of the
+        // previous working day.
+        if k <= sl.from && cal.is_work_day(sl.join(prev(day), sl.from)) {
+            return t;
+        }
+        // Otherwise the end of the next working day, as in day mode.
+        let (next_day, _) = sl.split(cal.snap_start(t));
+        return sl.join(next_day, sl.to);
+    }
     let mut d = t;
     for _ in 0..366 * 50 {
         if cal.is_work_day(prev(d)) {
@@ -118,10 +140,29 @@ fn snap_finish_forward(cal: &Calendar, t: NaiveDate) -> NaiveDate {
     t
 }
 
-/// Schedule `s` with the critical path method. Part-day durations and lags
-/// (kept from P6's hours) are scheduled in half hours.
+/// Longest duration in a calendar's units (days, or slots in slot mode).
+fn max_units(cal: &Calendar) -> i64 {
+    v6_core::MAX_WORK_DAYS * cal.slots.map_or(1, |s| s.per_day)
+}
+
+/// Where a finish milestone sits at or after `t`. In slot mode it may sit
+/// at the start of work (P6 puts an unlinked one at the data date, 08:00).
+fn finish_milestone_at(cal: &Calendar, t: NaiveDate) -> NaiveDate {
+    if cal.slots.is_some() {
+        if cal.is_work_day(t) || cal.is_work_day(prev(t)) {
+            t
+        } else {
+            cal.snap_start(t)
+        }
+    } else {
+        snap_finish_forward(cal, t)
+    }
+}
+
+/// Schedule `s` with the critical path method, in half hours as P6 does
+/// (see [`slots`]); part-day durations and lags keep P6's exact hours.
 pub fn schedule(s: &Schedule) -> Result<ScheduleResult, CpmError> {
-    if slots::needed(s) {
+    if slots::fits(s) {
         let (v, ctx) = slots::to_slots(s);
         let r = run(&v, None, &mut |_, _, _, start, _| start)?;
         return Ok(slots::from_slots(s, r, &ctx));
@@ -286,7 +327,7 @@ pub(crate) fn run(
             Status::InProgress => a.remaining_days,
             _ => a.duration_days,
         }
-        .clamp(0, v6_core::MAX_WORK_DAYS);
+        .clamp(0, max_units(cal));
         dur[i] = base_dur;
 
         if a.status == Status::Completed {
@@ -398,7 +439,7 @@ pub(crate) fn run(
         } else {
             match a.kind {
                 ActivityKind::FinishMilestone => {
-                    es[i] = snap_finish_forward(cal, start);
+                    es[i] = finish_milestone_at(cal, start);
                     ef[i] = es[i];
                 }
                 _ => {
@@ -462,7 +503,7 @@ pub(crate) fn run(
             es[i] = cal.snap_start(es[i]);
             ef[i] = if dur[i] == 0 {
                 if a.kind == ActivityKind::FinishMilestone {
-                    snap_finish_forward(cal, es[i])
+                    finish_milestone_at(cal, es[i])
                 } else {
                     es[i]
                 }
@@ -814,6 +855,17 @@ pub(crate) fn run(
         let inclusive_finish = |t: NaiveDate| cal.last_work_day(t);
         let (start, finish, late_start_date, late_finish_date) = match a.kind {
             ActivityKind::StartMilestone => (es[i], es[i], ls[i], ls[i]),
+            // In slot mode a milestone's instant is already its date.
+            ActivityKind::FinishMilestone if cal.slots.is_some() => {
+                let at = |t: NaiveDate| {
+                    if cal.is_work_day(t) || cal.is_work_day(prev(t)) {
+                        t
+                    } else {
+                        cal.snap_finish(t)
+                    }
+                };
+                (at(ef[i]), at(ef[i]), at(lf[i]), at(lf[i]))
+            }
             ActivityKind::FinishMilestone => {
                 let f = inclusive_finish(ef[i]);
                 let lf_d = inclusive_finish(lf[i]);

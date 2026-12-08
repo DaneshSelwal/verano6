@@ -114,7 +114,7 @@ pub const TOPICS: &[Topic] = &[
             "Every XER exported from P6 contains P6's own calculated dates.",
             "• Tools → Compare with P6 dates lists every activity where Verano 6's dates or float differ from P6's.",
             "• Tools → Check schedule… runs health checks: missing logic, hard constraints, long durations, lags, high or negative float, invalid progress and more. Click a result to jump to the activity.",
-            "Part-day durations and lags (such as 12 hours) are scheduled in hours, as in P6, and shown as decimals like 1.5d. A milestone with no links can still differ by a day.",
+            "Verano 6 schedules in half hours, as P6 schedules in hours. Part-day durations and lags (such as 12 hours) keep their exact hours and show as decimals like 1.5d.",
         ],
     },
     Topic {
@@ -138,7 +138,7 @@ pub const TOPICS: &[Topic] = &[
             "## \"Cannot schedule: loop\"",
             "The named activities depend on each other in a circle. Remove one of the links in the details pane.",
             "## Dates differ from P6",
-            "Check Project → Schedule options… matches the settings used in P6, and look for unlinked milestones (see Checking against P6).",
+            "Check Project → Schedule options… matches the settings used in P6, including the float and critical settings, and that the calendars match.",
             "## macOS says the app can't be opened",
             "Builds aren't notarised yet. Right-click Verano 6 in Applications and choose Open, then Open again.",
             "## Windows SmartScreen warning",

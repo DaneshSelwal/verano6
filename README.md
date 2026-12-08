@@ -190,7 +190,7 @@ Every XER exported from P6 contains P6's own calculated dates, which makes it a 
 cargo run -p v6-xer --example compare_xer -- file.xer [mismatches-to-show] [--level]
 ```
 
-On the public 12-project training export from Packt's P6 courses (MIT licence, not included in this repository), V6 matches P6's early dates, late dates and total float on **11 of the 12 projects**, including the two with part-day durations and lags. That file covers logic, constraints, two calendars, progress updates under both progress rules, and a levelled schedule. The one difference is an unlinked milestone at a day boundary (see known limits below).
+On the public 12-project training export from Packt's P6 courses (MIT licence, not included in this repository), V6 matches P6's early dates, late dates and total float on **all 12 projects**, including the two with part-day durations and lags and one with unlinked milestones. That file covers logic, constraints, two calendars, progress updates under both progress rules, and a levelled schedule.
 
 The same run also checks that saving a P6 file without edits keeps every activity and relationship.
 
@@ -222,7 +222,7 @@ V6_FUZZ_ROUNDS=5000 cargo test --release -p v6-xer corrupted   # damaged-file fu
 
 CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushing a `v*` tag builds the DMG and zip and publishes a GitHub release; changes under `site/` redeploy the [website](https://daneshselwal.github.io/verano6/).
 
-**Performance** (20,000 activities, Apple-silicon laptop): CPM 12 ms, leveling 68 ms, open 40 ms, save 29 ms, growing linearly with size.
+**Performance** (20,000 activities, Apple-silicon laptop): CPM 35 ms, leveling 68 ms, open 40 ms, save 29 ms, growing linearly with size.
 
 | Path | Contents |
 |---|---|
@@ -233,8 +233,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 
 ## Known limits and roadmap
 
-- **Time units:** part-day durations and lags from P6 (such as 12 hours) are scheduled in half-hour steps, with working hours assumed to start at 08:00. Durations you type are in whole days, and dates are shown without times.
-- **Unlinked milestones:** a milestone with no relationships sits at the day boundary, so it can differ from P6 by a day.
+- **Time units:** scheduling works in half hours, with each calendar's working hours assumed to start at 08:00 (P6's own start and end times within the day aren't read). Dates are shown without times. Leveling works in whole days.
 - **Progress rules:** the "Actual dates" progress option is scheduled like progress override.
 - **Float paths and links:** multiple float paths and external (cross-project) links are not supported.
 - **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.

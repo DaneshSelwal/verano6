@@ -12,7 +12,11 @@
 - Built-in help (F1) with 12 topics, a Help menu (website, report a problem, about), a friendlier start screen and toolbar tooltips.
 - P6 XML import (all projects in the file: calendars, WBS, activities, links, constraints, resources, codes). Saving writes a new XER; the XML is never overwritten.
 - Group by WBS, activity code or nothing; sort by start, finish, float, ID, name or duration.
-- Part-day durations and lags (P6 hours) are scheduled in half-hour steps and shown as decimals (1.5d). Whole-day schedules are unchanged. 11 of the 12 training projects now match P6, up from 9.
+- Scheduling now works in half hours, as P6 works in hours. Part-day durations and lags keep P6's exact hours and show as decimals (1.5d); unlinked milestones sit at the start or end of the day as in P6; negative lags no longer lose a day to rounding. All 12 training projects now match P6, up from 9.
+
+### Changed
+- A start that P6 would place at the end of one working day and the start of the next (for example a mandatory start on a Saturday) no longer shows a day of negative float.
+- Scheduling 20,000 activities takes about 35 ms (was 12 ms), for hour-level accuracy. Leveling still works in whole days.
 
 ## [0.1.0] - 2026-12-04
 

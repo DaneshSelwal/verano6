@@ -407,7 +407,7 @@ fn start_to_start_lag_from_early_start() {
 }
 
 #[test]
-fn mandatory_start_on_a_weekend_splits_early_and_late() {
+fn mandatory_start_on_a_weekend_moves_to_working_time() {
     let mut s = project();
     let mut a = act(1, 2);
     a.constraints.push(Constraint {
@@ -417,9 +417,46 @@ fn mandatory_start_on_a_weekend_splits_early_and_late() {
     s.activities.push(a);
     let r = schedule(&s).unwrap();
     let a = &r.activities[&1];
+    // Early: Monday 08:00. Late: the end of Friday, which is the same
+    // point in working time, so there is no float either way.
     assert_eq!(a.start, d("2026-01-12"));
     assert_eq!(a.late_start_date, d("2026-01-09"));
-    assert_eq!(a.total_float, Some(-1));
+    assert_eq!(a.total_float, Some(0));
+}
+
+#[test]
+fn unlinked_milestones_sit_at_the_ends_of_the_day() {
+    // As in P6: an unlinked start milestone's late date is the end of the
+    // project's last day, and an unlinked finish milestone sits at the
+    // start of the data date. Both have the project's full length as float.
+    let mut s = project();
+    s.activities.push(act(1, 8));
+    let mut start = Activity::new(2, "S", "Start", 0);
+    start.kind = ActivityKind::StartMilestone;
+    let mut finish = Activity::new(3, "F", "Finish", 0);
+    finish.kind = ActivityKind::FinishMilestone;
+    s.activities.extend([start, finish]);
+    let r = schedule(&s).unwrap();
+    for id in [2, 3] {
+        let m = &r.activities[&id];
+        assert_eq!(m.start, d("2026-01-05"), "{id}");
+        assert_eq!(m.late_start_date, d("2026-01-14"), "{id}");
+        assert_eq!(m.total_float, Some(8), "{id}");
+        assert_eq!(m.total_float_exact, Some(8.0), "{id}");
+    }
+}
+
+#[test]
+fn negative_start_to_start_lag_keeps_its_day() {
+    // B may start a day before A, so A may start as late as the end of B's
+    // first day: one day of float for A (whole-day rounding gave none).
+    let mut s = project();
+    s.activities.push(act(1, 1));
+    s.activities.push(act(2, 5));
+    s.relationships.push(rel(1, 2, RelType::StartToStart, -1));
+    let r = schedule(&s).unwrap();
+    assert_eq!(r.activities[&2].start, d("2026-01-05"));
+    assert_eq!(r.activities[&1].total_float, Some(1));
 }
 
 #[test]
