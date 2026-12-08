@@ -252,7 +252,9 @@ impl V6App {
 
     fn open_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new()
+            .add_filter("P6 schedules (XER, XML)", &["xer", "XER", "xml", "XML"])
             .add_filter("P6 XER", &["xer", "XER"])
+            .add_filter("P6 XML", &["xml", "XML"])
             .pick_file()
         {
             self.open_path(&p);
@@ -268,7 +270,7 @@ impl V6App {
     fn open_path_project(&mut self, p: &Path, want: Option<&str>) {
         let parsed = std::fs::read(p)
             .map_err(|e| e.to_string())
-            .and_then(|b| v6_xer::XerFile::parse(&b).map_err(|e| e.to_string()));
+            .and_then(|b| v6_xer::read_schedule_file(&b).map_err(|e| e.to_string()));
         let x = match parsed {
             Ok(x) => x,
             Err(e) => return self.error(format!("Could not open {}: {e}", p.display())),
@@ -478,17 +480,26 @@ impl V6App {
 
     fn save(&mut self, choose: bool) {
         let Some(doc) = self.doc.as_mut() else { return };
+        // A P6 XML file is never overwritten with XER: save a new .xer.
+        let from_xml = doc
+            .path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xml"));
         let path = match (&doc.path, choose) {
-            (Some(p), false) => Some(p.clone()),
+            (Some(p), false) if !from_xml => Some(p.clone()),
             _ => {
                 let name = format!(
                     "{}.xer",
                     doc.schedule.project.code.replace(['/', '\\'], "-")
                 );
-                rfd::FileDialog::new()
+                let mut dialog = rfd::FileDialog::new()
                     .add_filter("P6 XER", &["xer"])
-                    .set_file_name(name)
-                    .save_file()
+                    .set_file_name(name);
+                if let Some(dir) = doc.path.as_ref().and_then(|p| p.parent()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                dialog.save_file()
             }
         };
         let Some(path) = path else { return };
@@ -642,10 +653,7 @@ impl V6App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui
-                    .add(
-                        egui::Button::new("Open XER…")
-                            .shortcut_text(ui.ctx().format_shortcut(&OPEN)),
-                    )
+                    .add(egui::Button::new("Open…").shortcut_text(ui.ctx().format_shortcut(&OPEN)))
                     .clicked()
                 {
                     ui.close();
@@ -1043,7 +1051,7 @@ impl V6App {
         ui.horizontal(|ui| {
             if ui
                 .button("📂 Open")
-                .on_hover_text("Open a P6 XER file (⌘O / Ctrl+O)")
+                .on_hover_text("Open a P6 XER or XML file (⌘O / Ctrl+O)")
                 .clicked()
             {
                 self.open_dialog();
@@ -2291,7 +2299,7 @@ impl V6App {
             ui.add_space(24.0);
             if ui
                 .add(
-                    egui::Button::new(RichText::new("Open XER…").size(16.0))
+                    egui::Button::new(RichText::new("Open…").size(16.0))
                         .min_size([220.0, 36.0].into()),
                 )
                 .clicked()
@@ -2322,7 +2330,7 @@ impl V6App {
             ui.add_space(20.0);
             ui.label(
                 RichText::new(
-                    "Tip: drop an .xer file anywhere on this window to open it. Press F1 for help.",
+                    "Tip: drop an .xer or P6 .xml file on this window to open it. Press F1 for help.",
                 )
                 .weak(),
             );

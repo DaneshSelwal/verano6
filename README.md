@@ -108,7 +108,8 @@
   - Deleting an activity also deletes its dependent rows in TASKPRED, TASKRSRC, TASKACTV, TASKMEMO, TASKPROC, TASKDOC, TASKFIN, TASKNOTE, PROJCOST and UDFVALUE.
   - Values you didn't touch keep P6's exact text, so part-day durations survive a save.
 - **New XER files** can be created from schedules built in V6, such as the demo project.
-- Drag and drop an `.xer` file onto the window to open it.
+- **P6 XML import:** *File → Open…* also reads P6 XML exports (APIBusinessObjects): calendars, WBS, activities, relationships, constraints, resources, assignments and activity codes, for every project in the file. Saving writes a new XER beside the XML; the XML itself is never overwritten.
+- Drag and drop an `.xer` or `.xml` file onto the window to open it.
 
 ## Install
 
@@ -149,7 +150,7 @@ cargo run --release -p v6-app
 
 ## Quick start
 
-1. Open Verano 6 and choose **Open demo project**, or **File → Open XER…** (or drop an `.xer` file on the window).
+1. Open Verano 6 and choose **Open demo project**, or **File → Open…** (or drop an `.xer` or P6 `.xml` file on the window).
 2. Press **F9** to schedule. The status bar shows the finish date, the number of critical activities and any resource overloads.
 3. Click an activity to see its details. You can edit durations and logic there, and the schedule recalculates as you type.
 4. Use **Tools → Compare with P6 dates** to see how V6's dates compare with the ones stored in the file.
@@ -160,7 +161,7 @@ cargo run --release -p v6-app
 
 | Action | Windows | macOS |
 |---|---|---|
-| Open XER | Ctrl+O | ⌘O |
+| Open | Ctrl+O | ⌘O |
 | Save | Ctrl+S | ⌘S |
 | Schedule | F9 | F9 |
 | Add activity | Insert or Ctrl+N | ⌘N |
@@ -238,7 +239,7 @@ CI runs formatting, Clippy, tests and the fuzz test on macOS and Windows. Pushin
 - **Resource details:** driving/non-driving resources, resource calendars, curves and time-varying limits are not used.
 - **Leveling priority:** there's no activity priority field to sort on yet.
 - **P6 features not built yet:** costs, user-defined fields, saved layouts, and the EPS/WBS/Resources windows. Calendars are read-only in the app.
-- **File formats:** P6 XML is not read; only XER. New XER files created in V6 haven't yet been tested importing into P6.
+- **File formats:** P6 XML is read but not written (saving creates an XER). New XER files created in V6 haven't yet been tested importing into P6.
 
 **Next up:** P6 XML import, and signed release builds.
 

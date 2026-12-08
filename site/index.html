@@ -29,7 +29,7 @@
 <section class="hero">
   <p class="eyebrow">Version 0.1.0 · macOS &amp; Windows</p>
   <h1>Schedule P6 projects<br><span>at native speed.</span></h1>
-  <p class="lede">Verano 6 opens Primavera P6 XER exports, calculates the critical path, levels resources and saves your changes back to XER — in a single app that starts instantly. No database, no server, no Java.</p>
+  <p class="lede">Verano 6 opens Primavera P6 XER and XML exports, calculates the critical path, levels resources and saves your changes back to XER — in a single app that starts instantly. No database, no server, no Java.</p>
   <div class="cta">
     <a id="dl-primary" class="btn primary" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-macOS.dmg">Download for macOS</a>
     <a id="dl-secondary" class="btn" href="https://github.com/DaneshSelwal/verano6/releases/latest/download/Verano-6-Windows-x64.zip">Download for Windows</a>
@@ -59,7 +59,7 @@
     <article><h3>Codes, group &amp; sort</h3><p>P6 activity codes are read, edited and saved. Group the table by WBS or any code, and sort by dates, float, ID, name or duration.</p></article>
     <article><h3>Calendars</h3><p>Edit work weeks, hours per day, holidays and extra work days, and change an activity's calendar. Untouched calendars keep P6's data exactly.</p></article>
     <article><h3>Filters &amp; checks</h3><p>Critical, milestones, status, negative float and 4-week look-ahead filters; search; and schedule health checks that jump to failing activities.</p></article>
-    <article><h3>Safe files</h3><p>Multi-project XER files, drag-and-drop, atomic saves that never leave a half-written file, and damaged files that never crash the app.</p></article>
+    <article><h3>Safe files</h3><p>XER and P6 XML import, multi-project files, drag-and-drop, atomic saves that never leave a half-written file, and damaged files that never crash the app.</p></article>
   </div>
   <div class="pair">
     <figure><img src="img/leveling.png" alt="Resource usage histogram after leveling"><figcaption>Resource usage after leveling</figcaption></figure>
@@ -70,7 +70,7 @@
 <section id="guide" class="band">
   <h2>How to use it</h2>
   <ol class="steps">
-    <li><h3>Open a schedule</h3><p>Choose <b>File → Open XER…</b>, drop an <code>.xer</code> file on the window, or pick <b>Open demo project</b>. If the file holds several projects, choose one — you can switch later under <b>Project → Projects in this file</b>.</p></li>
+    <li><h3>Open a schedule</h3><p>Choose <b>File → Open…</b>, drop an <code>.xer</code> or P6 <code>.xml</code> file on the window, or pick <b>Open demo project</b>. If the file holds several projects, choose one — you can switch later under <b>Project → Projects in this file</b>.</p></li>
     <li><h3>Schedule</h3><p>Press <kbd>F9</kbd>. The status bar shows the finish date, the number of critical activities and any resource overloads. Adjust calculation rules in <b>Project → Schedule options</b>.</p></li>
     <li><h3>Review, group and filter</h3><p>Group by WBS or an activity code and choose a sort order. Use the filter bar for Critical, Milestones, Negative Float or a 4-week look-ahead, or type an ID or name to search. Click any activity to see its details, links and float.</p></li>
     <li><h3>Edit and link</h3><p>Add an activity with <kbd>Insert</kbd> or <kbd>⌘N</kbd>; delete with <kbd>Delete</kbd>. In the details pane, change durations or assign predecessors and successors — the schedule recalculates as you type.</p></li>
@@ -87,7 +87,7 @@
   <table>
     <thead><tr><th>Action</th><th>Windows</th><th>macOS</th></tr></thead>
     <tbody>
-      <tr><td>Open XER</td><td>Ctrl+O</td><td>⌘O</td></tr>
+      <tr><td>Open</td><td>Ctrl+O</td><td>⌘O</td></tr>
       <tr><td>Save</td><td>Ctrl+S</td><td>⌘S</td></tr>
       <tr><td>Schedule</td><td>F9</td><td>F9</td></tr>
       <tr><td>Add activity</td><td>Insert or Ctrl+N</td><td>⌘N</td></tr>
@@ -125,7 +125,7 @@
   <details><summary>Where can I learn how to use it?</summary><p>Press F1 in the app for built-in help on every feature, or follow the step-by-step guide above.</p></details>
   <details><summary>Do I need Primavera P6?</summary><p>No. Verano 6 works on XER files on its own. You only need P6 if you want to export from it or import files back into it.</p></details>
   <details><summary>Will saving damage my P6 file?</summary><p>Verano 6 rewrites only what you changed and keeps every other table and value as P6 wrote it. Saves are atomic. Keep a backup of important files all the same — new files created in Verano 6 haven't yet been tested importing into P6.</p></details>
-  <details><summary>Does it read P6 XML?</summary><p>Not yet; only XER. XML import is on the roadmap, with activity codes and editable calendars.</p></details>
+  <details><summary>Does it read P6 XML?</summary><p>Yes. File → Open… reads P6 XML exports as well as XER. Changes are saved as a new XER file; the XML is never overwritten.</p></details>
   <details><summary>Does it send my data anywhere?</summary><p>No. It runs entirely offline and has no accounts or telemetry.</p></details>
   <details><summary>Why does macOS or Windows warn me?</summary><p>Release builds aren't code-signed yet. Signed builds are planned.</p></details>
 </section>

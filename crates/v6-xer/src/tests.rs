@@ -536,3 +536,80 @@ fn edited_calendars_reach_the_xer() {
         s.activity(a).unwrap().calendar
     );
 }
+
+#[test]
+fn p6_xml_import() {
+    use v6_core::{ConstraintKind, Status};
+    let bytes = include_bytes!("../tests/data/two-projects.xml");
+    assert!(crate::is_p6_xml(bytes));
+    assert!(!crate::is_p6_xml(b"ERMHDR\t20.12\n"));
+    let x = crate::read_schedule_file(bytes).unwrap();
+    let list = project_list(&x);
+    assert_eq!(list, vec![(1, "FITOUT".into(), 3), (2, "OTHER".into(), 1)]);
+
+    let s = load_project(&x, 1).unwrap();
+    assert_eq!(s.project.name, "Office fit-out");
+    assert_eq!(
+        s.project.data_date,
+        NaiveDate::from_ymd_opt(2026, 3, 2).unwrap()
+    );
+    let cal = &s.calendars[0];
+    assert_eq!(cal.work_week, [true, true, true, true, true, false, false]);
+    assert_eq!(
+        cal.exceptions
+            .get(&NaiveDate::from_ymd_opt(2026, 3, 4).unwrap()),
+        Some(&false)
+    );
+    assert_eq!(
+        cal.exceptions
+            .get(&NaiveDate::from_ymd_opt(2026, 3, 7).unwrap()),
+        Some(&true)
+    );
+    // WBS: project node, two children, one grandchild.
+    assert_eq!(s.wbs.len(), 4);
+    let a = s.activity(100).unwrap();
+    assert_eq!(
+        (a.code.as_str(), a.status, a.duration_days),
+        ("A1000", Status::Completed, 2)
+    );
+    let b = s.activity(101).unwrap();
+    assert_eq!(b.duration_days, 5);
+    assert_eq!(b.constraints[0].kind, ConstraintKind::StartOnOrAfter);
+    assert_eq!(b.codes.get(&70), Some(&72));
+    assert!(b.reference.is_some());
+    assert_eq!(s.activity(102).unwrap().kind, ActivityKind::FinishMilestone);
+    assert_eq!(s.relationships.len(), 2);
+    assert_eq!(s.relationships[1].kind, RelType::FinishToFinish);
+    assert_eq!(s.relationships[1].lag_days, 2);
+    assert_eq!(s.resources[0].name, "Carpenters & joiners");
+    assert_eq!(s.resources[0].max_units_per_day, Some(2.0));
+    assert_eq!(s.assignments[0].units_per_day, 1.5);
+    assert_eq!(s.code_values.len(), 2);
+
+    // It schedules, matches the dates P6 stored, and saves as XER.
+    let r = v6_cpm::schedule(&s).unwrap();
+    let c = v6_cpm::compare::compare(&s, &r);
+    assert_eq!(c.mismatches.len(), 0, "{:?}", c.mismatches);
+    let mut y = x.clone();
+    update_xer(&mut y, &s, &r);
+    let back = load_project(&XerFile::parse(&y.to_bytes()).unwrap(), 1).unwrap();
+    assert_eq!(back.activities.len(), 3);
+    assert_eq!(back.relationships, s.relationships);
+
+    // Cut-off and damaged files never panic.
+    for k in (0..bytes.len()).step_by(23) {
+        if let Ok(x) = crate::read_schedule_file(&bytes[..k]) {
+            for (pid, ..) in project_list(&x) {
+                if let Ok(s) = load_project(&x, pid) {
+                    let _ = v6_cpm::schedule(&s);
+                }
+            }
+        }
+        let mut junk = bytes.to_vec();
+        junk[k] = b"<>&;/x#"[k % 7];
+        let _ = crate::read_schedule_file(&junk);
+    }
+    // Broken XML is an error, not a crash.
+    assert!(crate::read_schedule_file(b"<APIBusinessObjects><Project>").is_err());
+    assert!(crate::read_schedule_file(b"<?xml version='1.0'?><APIBusinessObjects/>").is_err());
+}

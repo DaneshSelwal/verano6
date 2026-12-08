@@ -1,4 +1,4 @@
-//! XER support for Verano 6.
+//! XER and P6 XML support for Verano 6.
 //!
 //! XER is a tab-separated text format: an `ERMHDR` header line, then tables.
 //! Each table is `%T <name>`, one `%F <field>…` line and `%R <value>…` rows;
@@ -7,6 +7,10 @@
 
 mod calendar;
 mod model;
+mod p6xml;
+mod xml;
+
+pub use p6xml::{from_p6_xml, is_p6_xml, read_schedule_file};
 
 pub use model::{
     load_project, load_schedule, new_xer, next_id, project_list, update_xer, update_xer_structure,
@@ -20,6 +24,8 @@ pub enum XerError {
     MissingTable(&'static str),
     NoProject,
     Io(std::io::Error),
+    /// A P6 XML file that could not be read.
+    BadXml(String),
 }
 
 impl fmt::Display for XerError {
@@ -29,6 +35,7 @@ impl fmt::Display for XerError {
             XerError::MissingTable(t) => write!(f, "the XER file has no {t} table"),
             XerError::NoProject => write!(f, "the XER file contains no project"),
             XerError::Io(e) => write!(f, "{e}"),
+            XerError::BadXml(m) => write!(f, "the P6 XML file could not be read: {m}"),
         }
     }
 }

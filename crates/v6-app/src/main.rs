@@ -99,7 +99,8 @@ fn export_pdf(args: &[String], i: usize) -> eframe::Result {
         Some((_, f)) => {
             let bytes =
                 std::fs::read(f).unwrap_or_else(|e| fail(format!("could not read {f}: {e}")));
-            let x = v6_xer::XerFile::parse(&bytes).unwrap_or_else(|e| fail(format!("{f}: {e:?}")));
+            let x =
+                v6_xer::read_schedule_file(&bytes).unwrap_or_else(|e| fail(format!("{f}: {e:?}")));
             let s = match value("--project") {
                 Some(code) => v6_xer::project_list(&x)
                     .into_iter()

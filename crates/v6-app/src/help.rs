@@ -17,7 +17,7 @@ pub const TOPICS: &[Topic] = &[
         body: &[
             "Verano 6 opens Primavera P6 XER files, schedules them with the critical path method, and saves your changes back to the same file.",
             "## Your first five minutes",
-            "• Choose File → Open demo project to explore a small office fit-out, or File → Open XER… (or drop an .xer file on the window) to open your own.",
+            "• Choose File → Open demo project to explore a small office fit-out, or File → Open… (or drop a file on the window) to open your own XER or P6 XML file.",
             "• Press F9 to schedule. The status bar shows the project finish, the number of critical activities and any resource overloads.",
             "• Click an activity to see its details below the chart. Change a duration and watch the dates move.",
             "• Use the Group by, Sort by and Filter boxes above the table to focus on what matters.",
@@ -29,7 +29,8 @@ pub const TOPICS: &[Topic] = &[
         title: "Opening and saving files",
         body: &[
             "## Opening",
-            "• File → Open XER… opens a P6 XER export. If the file holds several projects, you choose one; switch later with Project → Projects in this file….",
+            "• File → Open… opens a P6 XER export or a P6 XML file. If the file holds several projects, you choose one; switch later with Project → Projects in this file….",
+            "• P6 XML files can't be written back: File → Save saves a new .xer next to them, leaving the XML untouched.",
             "• Damaged or unusual files open as far as possible; values that can't be read are treated as missing rather than stopping the app.",
             "## Saving",
             "• File → Save writes back into the same XER. Only what you changed is rewritten; every table and field Verano 6 doesn't use is kept exactly as P6 wrote it.",

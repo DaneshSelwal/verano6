@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<APIBusinessObjects xmlns="http://xmlns.oracle.com/Primavera/P6/V20.12/API/BusinessObjects" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Calendar>
+    <ObjectId>600</ObjectId>
+    <Name>Standard 5 Day</Name>
+    <HoursPerDay>8</HoursPerDay>
+    <IsDefault>true</IsDefault>
+    <StandardWorkWeek>
+      <StandardWorkHours><DayOfWeek>Sunday</DayOfWeek><WorkTime/></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Monday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>12:00:00</Finish></WorkTime><WorkTime><Start>13:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Tuesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Wednesday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Thursday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Friday</DayOfWeek><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></StandardWorkHours>
+      <StandardWorkHours><DayOfWeek>Saturday</DayOfWeek><WorkTime/></StandardWorkHours>
+    </StandardWorkWeek>
+    <HolidayExceptions>
+      <HolidayOrException><Date>2026-03-04T00:00:00</Date><WorkTime/></HolidayOrException>
+      <HolidayOrException><Date>2026-03-07T00:00:00</Date><WorkTime><Start>08:00:00</Start><Finish>17:00:00</Finish></WorkTime></HolidayOrException>
+    </HolidayExceptions>
+  </Calendar>
+  <Resource>
+    <ObjectId>900</ObjectId><Id>CARP</Id><Name>Carpenters &amp; joiners</Name><ResourceType>Labor</ResourceType><MaxUnitsPerTime>2</MaxUnitsPerTime>
+  </Resource>
+  <ActivityCodeType><ObjectId>70</ObjectId><Name>Area</Name><SequenceNumber>1</SequenceNumber></ActivityCodeType>
+  <ActivityCode><ObjectId>71</ObjectId><CodeTypeObjectId>70</CodeTypeObjectId><CodeValue>N</CodeValue><Description>North wing</Description><SequenceNumber>1</SequenceNumber></ActivityCode>
+  <ActivityCode><ObjectId>72</ObjectId><CodeTypeObjectId>70</CodeTypeObjectId><CodeValue>S</CodeValue><Description>South wing</Description><SequenceNumber>2</SequenceNumber></ActivityCode>
+  <Project>
+    <ObjectId>1</ObjectId>
+    <Id>FITOUT</Id>
+    <Name>Office fit-out</Name>
+    <DataDate>2026-03-02T08:00:00</DataDate>
+    <PlannedStartDate>2026-03-02T08:00:00</PlannedStartDate>
+    <ActivityDefaultCalendarObjectId>600</ActivityDefaultCalendarObjectId>
+    <WBS><ObjectId>10</ObjectId><Code>DES</Code><Name>Design</Name><SequenceNumber>1</SequenceNumber><ProjectObjectId>1</ProjectObjectId></WBS>
+    <WBS><ObjectId>11</ObjectId><Code>BLD</Code><Name>Build</Name><SequenceNumber>2</SequenceNumber><ProjectObjectId>1</ProjectObjectId></WBS>
+    <WBS><ObjectId>12</ObjectId><ParentObjectId>11</ParentObjectId><Code>L1</Code><Name>Level 1</Name><SequenceNumber>1</SequenceNumber></WBS>
+    <Activity>
+      <ObjectId>100</ObjectId><Id>A1000</Id><Name>Design</Name><WBSObjectId>10</WBSObjectId><CalendarObjectId>600</CalendarObjectId>
+      <Type>Task Dependent</Type><Status>Completed</Status><PlannedDuration>16</PlannedDuration><RemainingDuration>0</RemainingDuration>
+      <ActualStartDate>2026-02-23T08:00:00</ActualStartDate><ActualFinishDate>2026-02-24T17:00:00</ActualFinishDate>
+      <Code><TypeObjectId>70</TypeObjectId><ValueObjectId>71</ValueObjectId></Code>
+    </Activity>
+    <Activity>
+      <ObjectId>101</ObjectId><Id>A1010</Id><Name>Framing</Name><WBSObjectId>12</WBSObjectId><CalendarObjectId>600</CalendarObjectId>
+      <Type>Task Dependent</Type><Status>Not Started</Status><PlannedDuration>40</PlannedDuration><RemainingDuration>40</RemainingDuration>
+      <PrimaryConstraintType>Start On or After</PrimaryConstraintType><PrimaryConstraintDate>2026-03-03T08:00:00</PrimaryConstraintDate>
+      <EarlyStartDate>2026-03-03T08:00:00</EarlyStartDate><EarlyFinishDate>2026-03-09T17:00:00</EarlyFinishDate>
+      <LateStartDate>2026-03-03T08:00:00</LateStartDate><LateFinishDate>2026-03-09T17:00:00</LateFinishDate>
+      <TotalFloat>0</TotalFloat><FreeFloat>0</FreeFloat>
+      <Code><TypeObjectId>70</TypeObjectId><ValueObjectId>72</ValueObjectId></Code>
+    </Activity>
+    <Activity>
+      <ObjectId>102</ObjectId><Id>M9000</Id><Name>Handover</Name><WBSObjectId>11</WBSObjectId>
+      <Type>Finish Milestone</Type><Status>Not Started</Status><PlannedDuration>0</PlannedDuration><RemainingDuration>0</RemainingDuration>
+    </Activity>
+    <Relationship><ObjectId>500</ObjectId><PredecessorActivityObjectId>100</PredecessorActivityObjectId><SuccessorActivityObjectId>101</SuccessorActivityObjectId><Type>Finish to Start</Type><Lag>0</Lag></Relationship>
+    <Relationship><ObjectId>501</ObjectId><PredecessorActivityObjectId>101</PredecessorActivityObjectId><SuccessorActivityObjectId>102</SuccessorActivityObjectId><Type>Finish to Finish</Type><Lag>16</Lag></Relationship>
+    <ResourceAssignment><ObjectId>800</ObjectId><ActivityObjectId>101</ActivityObjectId><ResourceObjectId>900</ResourceObjectId><PlannedUnitsPerTime>1.5</PlannedUnitsPerTime></ResourceAssignment>
+  </Project>
+  <Project>
+    <ObjectId>2</ObjectId><Id>OTHER</Id><Name>Other project</Name><DataDate>2026-03-02T08:00:00</DataDate>
+    <ActivityDefaultCalendarObjectId>600</ActivityDefaultCalendarObjectId>
+    <Activity><ObjectId>200</ObjectId><Id>B1</Id><Name>Other work</Name><Type>Task Dependent</Type><Status>Not Started</Status><PlannedDuration>8</PlannedDuration><RemainingDuration>8</RemainingDuration></Activity>
+  </Project>
+</APIBusinessObjects>
